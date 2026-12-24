@@ -1,11 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { QdrantVector } from "@mastra/qdrant";
 import { google } from "@ai-sdk/google";
 import { embedMany } from "ai";
 import { extractionAgent } from "@/lib/mastra/agents/extraction-agent";
 import { ExtractionResultSchema } from "@/lib/mastra/schemas/item.schema";
-import { applySpeakerTimeline, addSpeakerLabels, unlabeledTranscript } from "@/lib/diarize";
+import {
+  applySpeakerTimeline,
+  addSpeakerLabels,
+  unlabeledTranscript,
+  whisperSegments,
+} from "@/lib/diarize";
+import { withRetry } from "@/lib/retry";
+import { upsertItemEmbeddings, upsertTranscriptChunks } from "@/lib/vector-store";
+import { chunkTranscript } from "@/lib/transcript-chunks";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -20,14 +27,7 @@ const DEFAULT_PROJECT = "a1b2c3d4-0000-0000-0000-000000000001";
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-const qdrant = new QdrantVector({
-  id: "helm-record",
-  url: process.env.QDRANT_URL!,
-  apiKey: process.env.QDRANT_API_KEY!,
-  https: true,
-});
 const embeddingModel = google.textEmbeddingModel("gemini-embedding-001");
-const COLLECTION = process.env.QDRANT_COLLECTION || "meeting_items";
 const ENKRYPT_KEY = process.env.ENKRYPT_API_KEY!;
 const ENKRYPT_BASE = "https://api.enkryptai.com";
 
@@ -41,17 +41,28 @@ async function enkryptPost(path: string, body: unknown) {
   return res.json();
 }
 
+// Adherence context = the full transcript line containing the quote, the
+// same as the upload pipeline's buildAdherenceContext. The line carries the
+// "[MM:SS] Name:" speaker label; the bare quote ("I will finish the login
+// API") doesn't name anyone, so an item correctly saying "Rahul will finish
+// the login API" was judged unsupported and quarantined.
+function adherenceContext(transcript: string, sourceQuote: string): string {
+  if (!sourceQuote) return transcript;
+  const probe = sourceQuote.trim().slice(0, 40);
+  return transcript.split("\n").find((l) => l.includes(probe))?.trim() || sourceQuote;
+}
+
 // Enkrypt Checkpoint 2 — adherence + relevancy → trust tiers (mirrors the
 // pipeline). Falls back to a neutral pending_review score if Enkrypt is
 // unreachable, so scoring never blocks the meeting save.
 async function trustScore(
   text: string,
-  sourceQuote: string,
+  context: string,
   title: string
 ): Promise<{ trust_score: number; review_state: string }> {
   try {
     const [adherenceR, relevancyR] = await Promise.all([
-      enkryptPost("/guardrails/adherence", { context: sourceQuote || "", llm_answer: text || "" }),
+      enkryptPost("/guardrails/adherence", { context: context || "", llm_answer: text || "" }),
       enkryptPost("/guardrails/relevancy", {
         question: `What decisions and action items were discussed in "${title}"?`,
         llm_answer: text || "",
@@ -141,11 +152,8 @@ export async function POST(req: NextRequest) {
         if (groqRes.ok) {
           const result = await groqRes.json();
           if (Array.isArray(result.segments) && result.segments.length) {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const segs = result.segments.map((s: any) => ({
-              start: s.start ?? 0,
-              text: String(s.text ?? "").trim(),
-            }));
+            // Drops silence/noise segments Whisper invents text for.
+            const segs = whisperSegments(result);
             // Gemini listens to the audio per-segment, so it catches quick
             // back-and-forth exchanges that Jitsi's own dominantSpeakerChanged
             // timeline can miss (that event only fires on a *change*, so a
@@ -195,14 +203,18 @@ export async function POST(req: NextRequest) {
     // ── 3. Extraction (1 Gemini call) → Enkrypt trust-scoring → store → embed ─
     // Uses a single generate call (quota-friendly vs the ~8-call supervisor),
     // but recorded items get the SAME depth as uploaded ones: real Enkrypt
-    // adherence/relevancy trust scores and Qdrant embeddings (both use quotas
+    // adherence/relevancy trust scores and item embeddings (both use quotas
     // separate from the 20/day generate limit). Every sub-step is best-effort —
     // the meeting + transcript are already persisted above.
     let items_extracted = 0;
+    let extraction_error: string | null = null;
     if (transcript.trim()) {
       try {
-        const response = await extractionAgent.generate([{ role: "user", content: transcript }]);
-        // Reasoning models (e.g. Qwen3 via Featherless) prefix output with a
+        const response = await withRetry(
+          () => extractionAgent.generate([{ role: "user", content: transcript }]),
+          { label: "record-extraction" }
+        );
+        // Some reasoning models (e.g. Qwen3) prefix output with a
         // <think>...</think> block even for plain generation — extract from
         // the first '{' to the last '}' rather than just stripping fences.
         const rawText = response.text;
@@ -221,7 +233,7 @@ export async function POST(req: NextRequest) {
         for (const it of items.filter((i) => i?.text).slice(0, 50)) {
           const { trust_score, review_state } = await trustScore(
             String(it.text),
-            it.source_quote || "",
+            adherenceContext(transcript, it.source_quote || ""),
             title
           );
           rows.push({
@@ -250,8 +262,8 @@ export async function POST(req: NextRequest) {
           if (insErr) throw new Error(insErr.message);
           items_extracted = inserted?.length ?? 0;
 
-          // Embed non-quarantined items into Qdrant meeting_items so recorded
-          // meetings are searchable / RAG-able like uploaded ones. Best-effort.
+          // Embed non-quarantined items so recorded meetings are searchable /
+          // RAG-able like uploaded ones. Best-effort.
           const embeddable = (inserted || []).filter((r) => r.review_state !== "quarantined");
           if (embeddable.length) {
             try {
@@ -259,26 +271,47 @@ export async function POST(req: NextRequest) {
                 (r) => `[${r.type}] ${r.text}${r.owner ? ` (owner: ${r.owner})` : ""}`
               );
               const { embeddings } = await embedMany({ model: embeddingModel, values: texts });
-              const metadata = embeddable.map((r) => ({
-                item_id: r.id,
-                text: r.text,
-                type: r.type,
-                meeting_id: meeting.id,
-                meeting_title: title,
-                owner: r.owner || "unassigned",
-                trust_score: r.trust_score,
-                review_state: r.review_state,
-                project_id,
-                supersedes_hint: r.supersedes_hint || "",
-              }));
-              await qdrant.upsert({ indexName: COLLECTION, vectors: embeddings, metadata });
+              await upsertItemEmbeddings(
+                embeddable.map((r, i) => ({ item_id: r.id, embedding: embeddings[i] }))
+              );
             } catch (e) {
-              console.error("Qdrant embedding failed (items still saved):", e);
+              console.error("Item embedding failed (items still saved):", e);
             }
           }
         }
       } catch (e) {
         console.error("Extraction failed (meeting + transcript still saved):", e);
+        // Report the failure to the caller instead of a silent "0 items" — a
+        // dead model key used to look identical to a meeting with no actions.
+        extraction_error = e instanceof Error ? e.message.slice(0, 300) : "extraction failed";
+      }
+    }
+
+    // ── 4. Transcript chunks → vector store (same as uploaded meetings), so the
+    // recording's own words are searchable and citable. Independent of item
+    // extraction, and best-effort: the meeting is already saved.
+    let chunks_stored = 0;
+    const chunks = chunkTranscript(transcript);
+    if (chunks.length) {
+      try {
+        const { embeddings } = await embedMany({
+          model: embeddingModel,
+          values: chunks.map((c) => c.text),
+        });
+        await upsertTranscriptChunks(
+          chunks.map((c, i) => ({
+            meeting_id: meeting.id,
+            project_id,
+            chunk_index: i,
+            chunk_text: c.text,
+            start_time: c.startTime,
+            end_time: c.endTime,
+            embedding: embeddings[i],
+          }))
+        );
+        chunks_stored = chunks.length;
+      } catch (e) {
+        console.error("Transcript chunk embedding failed (meeting still saved):", e);
       }
     }
 
@@ -286,7 +319,9 @@ export async function POST(req: NextRequest) {
       meeting_id: meeting.id,
       transcript_length: transcript.length,
       items_extracted,
+      chunks_stored,
       saved: true,
+      ...(extraction_error ? { extraction_error } : {}),
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "unknown error";

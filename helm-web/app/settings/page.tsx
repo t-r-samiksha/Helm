@@ -196,10 +196,10 @@ export default function SettingsPage() {
         ) : (
           <div className="space-y-2">
             <HealthRow label="Supabase" s={health.services.supabase} />
-            <HealthRow label="Qdrant" s={health.services.qdrant} />
+            <HealthRow label="Vector store (Supabase pgvector)" s={health.services.vector_store} />
             <HealthRow label="Enkrypt AI" s={health.services.enkrypt} />
             <HealthRow label={`Gemini (${health.services.gemini?.model ?? "—"})`} s={health.services.gemini} />
-            <HealthRow label="Groq (Whisper)" s={health.services.groq} />
+            <HealthRow label={`Groq (Whisper + ${health.services.groq?.model ?? "LLM"})`} s={health.services.groq} />
             <HealthRow label="Slack webhook" s={health.services.slack} />
           </div>
         )}
@@ -209,7 +209,7 @@ export default function SettingsPage() {
       <Section title="Pipeline configuration">
         <div className="space-y-2 text-sm text-slate-300">
           <ConfigRow k="Embedding model" v="gemini-embedding-001 (3072d)" />
-          <ConfigRow k="Qdrant collections" v="meeting_items, transcript_chunks, documents" />
+          <ConfigRow k="Vector tables (pgvector)" v="item_embeddings, transcript_chunks, document_chunks" />
           <ConfigRow k="Trust thresholds" v=">0.85 auto · 0.60–0.85 review · <0.60 quarantine" />
           <ConfigRow k="Enkrypt checkpoints" v="4 active — injection, adherence, PII, policy" />
           <ConfigRow k="Mastra workflows" v="6 registered" />

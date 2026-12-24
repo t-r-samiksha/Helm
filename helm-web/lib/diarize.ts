@@ -8,12 +8,59 @@ function formatTime(seconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+export type WhisperSegment = { start: number; end?: number; text: string };
+
+// Phrases Whisper is known to invent on silence or noise (it was trained on
+// subtitled video). Only dropped when they make up the WHOLE segment.
+const HALLUCINATED_PHRASES = [
+  /^thanks? (you )?for watching[.!]*$/i,
+  /^please subscribe[.!]*$/i,
+  /^subtitles? by/i,
+  /^takk for at du så på[.!]*$/i,
+  /^merci d'avoir regardé[.!]*$/i,
+  /^vielen dank fürs zuschauen[.!]*$/i,
+];
+
+/**
+ * Turns a Groq/OpenAI Whisper verbose_json response into clean segments.
+ * Drops segments Whisper itself marks as probably-not-speech: high
+ * no_speech_prob with low avg_logprob (OpenAI's own silence heuristic), or a
+ * very high compression_ratio (repetition loops). On silent stretches of a
+ * mic recording, these are exactly the invented lines ("Takk for at du så
+ * på!", "Rekordverk.") that otherwise get passed to extraction.
+ */
+export function whisperSegments(result: { segments?: unknown }): WhisperSegment[] {
+  if (!Array.isArray(result?.segments)) return [];
+  const out: WhisperSegment[] = [];
+  for (const raw of result.segments as Array<Record<string, unknown>>) {
+    const text = String(raw.text ?? "").trim();
+    if (!text) continue;
+    const noSpeech = Number(raw.no_speech_prob ?? 0);
+    const avgLogprob = Number(raw.avg_logprob ?? 0);
+    const compression = Number(raw.compression_ratio ?? 0);
+    if (noSpeech > 0.6 && avgLogprob < -1) continue;
+    if (compression > 2.4) continue;
+    if (HALLUCINATED_PHRASES.some((re) => re.test(text))) continue;
+    out.push({
+      start: Number(raw.start ?? 0),
+      end: raw.end != null ? Number(raw.end) : undefined,
+      text,
+    });
+  }
+  return out;
+}
+
 // Plain "[MM:SS] text" with no speaker label at all — the last-resort output
 // when no diarization method (Gemini or Jitsi timeline) is available or all
 // of them failed.
-export function unlabeledTranscript(segments: Array<{ start: number; text: string }>): string {
+export function unlabeledTranscript(segments: WhisperSegment[]): string {
   return segments.map((s) => `[${formatTime(s.start)}] ${s.text}`).join("\n");
 }
+
+// Jitsi fires dominantSpeakerChanged a little AFTER someone starts talking
+// (it needs some audio to decide), so the timeline lags the audio. Shift it
+// earlier by this much before matching.
+const SPEAKER_EVENT_LAG_MS = 800;
 
 // Ground-truth alternative to addSpeakerLabels below: when the caller has a
 // live timeline of Jitsi's own dominantSpeakerChanged events (timestamped on
@@ -21,24 +68,42 @@ export function unlabeledTranscript(segments: Array<{ start: number; text: strin
 // direct lookup instead of asking an LLM to guess from the audio. No model
 // call at all — free, instant, and more accurate since it reflects who the
 // conference itself detected as speaking, not a voice-similarity guess.
+//
+// Each segment gets the speaker who was dominant for the LARGEST share of the
+// segment's time span (after lag compensation), not whoever was dominant at
+// its first instant — otherwise the first line of every new speaker is
+// labeled with the previous speaker's name.
 export function applySpeakerTimeline(
-  segments: Array<{ start: number; text: string }>,
+  segments: WhisperSegment[],
   timeline: Array<{ atMs: number; name: string }>
 ): string {
-  const sorted = [...timeline].sort((a, b) => a.atMs - b.atMs);
+  const sorted = [...timeline]
+    .map((e) => ({ atMs: Math.max(0, e.atMs - SPEAKER_EVENT_LAG_MS), name: e.name }))
+    .sort((a, b) => a.atMs - b.atMs);
 
-  function speakerAt(startSec: number): string {
-    const atMs = startSec * 1000;
-    let current = "Unknown speaker";
-    for (const entry of sorted) {
-      if (entry.atMs > atMs) break;
-      current = entry.name;
+  function speakerFor(seg: WhisperSegment, nextStart: number | undefined): string {
+    const startMs = seg.start * 1000;
+    // Whisper normally gives an end time; otherwise run to the next segment.
+    const endMs = (seg.end ?? nextStart ?? seg.start + 3) * 1000;
+    const share = new Map<string, number>();
+    for (let i = 0; i < sorted.length; i++) {
+      const from = Math.max(sorted[i].atMs, startMs);
+      const to = Math.min(sorted[i + 1]?.atMs ?? Infinity, endMs);
+      if (to > from) share.set(sorted[i].name, (share.get(sorted[i].name) ?? 0) + (to - from));
     }
-    return current;
+    let best = "Unknown speaker";
+    let bestMs = 0;
+    for (const [name, ms] of share) {
+      if (ms > bestMs) {
+        best = name;
+        bestMs = ms;
+      }
+    }
+    return best;
   }
 
   return segments
-    .map((s) => `[${formatTime(s.start)}] ${speakerAt(s.start)}: ${s.text}`)
+    .map((s, i) => `[${formatTime(s.start)}] ${speakerFor(s, segments[i + 1]?.start)}: ${s.text}`)
     .join("\n");
 }
 
@@ -55,7 +120,7 @@ export function applySpeakerTimeline(
 export async function addSpeakerLabels(
   audioBuffer: ArrayBuffer,
   mimeType: string,
-  segments: Array<{ start: number; text: string }>,
+  segments: WhisperSegment[],
   knownParticipants?: string[]
 ): Promise<string> {
   if (segments.length === 0) return "";

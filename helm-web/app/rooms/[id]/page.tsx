@@ -100,7 +100,15 @@ export default function RoomPage() {
     if (recorder.recording) {
       setProcessing("Finalising recording…");
       const blob = await recorder.stop();
-      if (blob) {
+      // Vercel rejects request bodies over 4.5 MB before our route even runs
+      // (it would surface as an opaque "Save failed"). At the recorder's
+      // 24 kbps that is roughly a 25-minute meeting.
+      if (blob && blob.size > 4.4 * 1024 * 1024) {
+        setProcessing(
+          `Recording is ${(blob.size / 1024 / 1024).toFixed(1)} MB, over the 4.5 MB upload limit, so it can't be saved here. Ending meeting.`
+        );
+        await new Promise((r) => setTimeout(r, 6000));
+      } else if (blob) {
         try {
           setProcessing("Saving & transcribing the meeting…");
           const form = new FormData();
@@ -129,6 +137,14 @@ export default function RoomPage() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ status: "ended", meeting_id: data.meeting_id }),
               }).catch(() => {});
+            }
+            if (data.extraction_error) {
+              // Meeting + transcript are saved, but no items came out. Say so
+              // instead of landing on an empty meeting with no explanation.
+              setProcessing(
+                `Meeting saved, but action-item extraction failed: ${data.extraction_error}`
+              );
+              await new Promise((r) => setTimeout(r, 6000));
             }
             setEnded(true);
             router.push(`/meetings/${data.meeting_id}`);
@@ -191,7 +207,10 @@ export default function RoomPage() {
               {recorder.mode !== "full" && (
                 <button
                   onClick={() => {
-                    speakerTimelineRef.current = [];
+                    // Mid-recording, "full" adds tab audio to the SAME recording
+                    // (same clock), so the speaker timeline must be kept. Only a
+                    // brand-new recording starts a fresh timeline.
+                    if (!recorder.recording) speakerTimelineRef.current = [];
                     recorder.start("full").catch(() => {});
                   }}
                   className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"

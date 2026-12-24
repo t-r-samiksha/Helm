@@ -48,7 +48,7 @@ Return ONLY the message text — no subject line, no extra formatting.`,
 2. Extract items from the transcript
 3. Trust-score each item (adherence + relevancy + financial claim checks)
 4. Redact PII
-5. Persist items to Supabase and embed to Qdrant
+5. Persist items to Supabase and embed them (Supabase pgvector)
 6. Detect contradictions and cross-item dependencies
 
 Return a structured pipeline result with item counts, errors, and processing metadata.`,

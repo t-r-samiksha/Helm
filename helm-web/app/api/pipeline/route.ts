@@ -1,18 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { Agent } from "@mastra/core/agent";
-import { QdrantVector } from "@mastra/qdrant";
+import { extractionAgent } from "@/lib/mastra/agents/extraction-agent";
 import { google } from "@ai-sdk/google";
 import { embed, embedMany } from "ai";
 import { z } from "zod";
-import { addSpeakerLabels, applySpeakerTimeline } from "@/lib/diarize";
+import { addSpeakerLabels, applySpeakerTimeline, whisperSegments } from "@/lib/diarize";
 import { ExtractionResultSchema } from "@/lib/mastra/schemas/item.schema";
 import { scoreExtraction } from "@/lib/mastra/scorers/extraction-scorers";
-import { generationModel, GENERATION_MODEL_NAME } from "@/lib/model";
+import { GENERATION_MODEL_NAME } from "@/lib/model";
 import { withLLMTrace } from "@/lib/observability";
 import { checkRateLimit, sanitizeInput } from "@/lib/security";
+import { withRetry } from "@/lib/retry";
+import { chunkTranscript } from "@/lib/transcript-chunks";
+import {
+  searchItems,
+  upsertItemEmbeddings,
+  upsertTranscriptChunks,
+} from "@/lib/vector-store";
 
-// This route runs many sequential LLM + Enkrypt + Qdrant calls, so it needs a
+// This route runs many sequential LLM + Enkrypt + vector-store calls, so it needs a
 // long execution window. Vercel Hobby caps at 60s; Pro/Enterprise honour up to
 // 300s. On a platform without a hard cap (e.g. Railway) it runs to completion.
 export const runtime = "nodejs";
@@ -26,84 +32,42 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY!
 );
 
-const qdrant = new QdrantVector({
-  id: "helm-pipeline",
-  url: process.env.QDRANT_URL!,
-  apiKey: process.env.QDRANT_API_KEY!,
-  https: true,
-});
-
 const ENKRYPT_KEY = process.env.ENKRYPT_API_KEY!;
 const ENKRYPT_BASE = "https://api.enkryptai.com";
-const COLLECTION = process.env.QDRANT_COLLECTION || "meeting_items";
-const CHUNKS_COLLECTION = "transcript_chunks";
 const PROJECT_ID = "a1b2c3d4-0000-0000-0000-000000000001";
 const embeddingModel = google.textEmbeddingModel("gemini-embedding-001");
 
-// ---------------------------------------------------------------------------
-// Extraction agent (inline — avoids cross-package import from Mastra backend)
-// This is the only LLM call left in the pipeline. It's plain text generation
-// (no tool-calling), so it doesn't need Gemini's constrained-decoding
-// guarantee the way multi-tool orchestration did — see lib/model.ts for why
-// the pipeline used to run a supervisor agent that dynamically chose which
-// of 7 tools to call next, and why that was replaced with the plain
-// sequential code below.
-// ---------------------------------------------------------------------------
-const extractionAgent = new Agent({
-  id: "extraction-agent",
-  name: "Extraction Agent",
-  model: generationModel,
-  instructions: `
-You read a meeting transcript and extract every DECISION and ACTION ITEM —
-including ones that are uncertain, secondhand, or hedged ("I think someone
-agreed…", "I might be misremembering…", "as I understood it…").
-Do NOT skip a line just because the speaker is unsure; extract the potential
-commitment and let downstream review decide its validity.
-Do NOT invent people, numbers, or facts that are completely absent from the
-transcript, but DO extract commitments that are implied or reported.
-
-Transcript lines are formatted "[MM:SS] SpeakerName: text". Use the speaker
-label to resolve first-person pronouns ("I", "me", "my") to that speaker's
-name when a line commits to something in first person — e.g. "[00:28] Ramesh:
-I will work on the dashboard." means owner is "Ramesh", not "the speaker".
-Never write "the speaker" or "I" as an owner in the extracted text — always
-substitute the resolved name from the speaker label.
-
-FOR EACH ITEM, PRODUCE:
-- type: "decision" or "action_item"
-- text: one self-contained sentence stating the commitment as a fact
-- owner: person responsible, as named (resolved from the speaker label if the
-  commitment was first-person). OMIT if truly no speaker label or name exists.
-- deadline: { "raw": "..." } — as spoken. OMIT resolved_iso unless explicit year.
-- dependency_hints: array of blocking phrases. OMIT if none.
-- supersedes_hint: for decisions reversing earlier ones. OMIT otherwise.
-- source_quote: EXACT words from transcript. Mandatory.
-- source_timestamp: seconds from [MM:SS] marker. OMIT if unknown.
-
-RULES
-- ONE item per distinct task/decision. Merge across lines.
-- Extract reported/secondhand commitments ("Alex confirmed he'll…") as items.
-
-OUTPUT: ONLY JSON, no prose: { "items": [ { ... } ] }
-`,
-});
+// The extraction agent (the only LLM call in this pipeline) is shared with
+// live recordings and the eval runner — see lib/mastra/agents/extraction-agent.ts.
+// It's plain prompted JSON generation, not tool-calling; see lib/model.ts for
+// why the pipeline is sequential code rather than an LLM-orchestrated agent.
 
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
 async function enkryptPost(path: string, body: unknown) {
-  const res = await fetch(ENKRYPT_BASE + path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", apikey: ENKRYPT_KEY },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    // Surface the actual Enkrypt error body, not just the status — a 400 here
-    // tells you exactly which field is wrong (e.g. "Missing pii.entities").
-    const errBody = await res.text().catch(() => "");
-    throw new Error(`Enkrypt ${path} → ${res.status}: ${errBody}`);
-  }
-  return res.json();
+  // Enkrypt enforces a per-minute rate limit (429); a meeting with many items
+  // makes ~4 calls per item, so retry transient failures instead of failing
+  // the whole upload.
+  return withRetry(
+    async () => {
+      const res = await fetch(ENKRYPT_BASE + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: ENKRYPT_KEY },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        // Surface the actual Enkrypt error body, not just the status — a 400 here
+        // tells you exactly which field is wrong (e.g. "Missing pii.entities").
+        const errBody = await res.text().catch(() => "");
+        throw Object.assign(new Error(`Enkrypt ${path} → ${res.status}: ${errBody}`), {
+          statusCode: res.status,
+        });
+      }
+      return res.json();
+    },
+    { label: `enkrypt${path}`, delaysMs: [3_000, 8_000, 20_000] }
+  );
 }
 
 // Narrow adherence context to the transcript line containing source_quote.
@@ -142,105 +106,6 @@ function redactPII(text: string): { redacted: string; count: number } {
     }
   }
   return { redacted, count };
-}
-
-// ---------------------------------------------------------------------------
-// Transcript chunker — splits by speaker turn / ~45-second windows.
-// Gracefully handles transcripts that have no [MM:SS] timestamps: falls back
-// to grouping by line count only (every 6 lines = one chunk).
-// Returns { text, startTime, endTime } for each chunk.
-// ---------------------------------------------------------------------------
-function chunkTranscript(
-  transcript: string,
-  windowSecs = 45
-): Array<{ text: string; startTime: number; endTime: number }> {
-  // Filter out comment lines (# ...) and blank lines
-  const lines = transcript
-    .split("\n")
-    .filter((l) => l.trim() && !l.trimStart().startsWith("#"));
-
-  if (lines.length === 0) return [];
-
-  // Returns null when line has no [MM:SS] prefix — graceful no-op for non-timestamped transcripts
-  function parseSeconds(line: string): number | null {
-    const m = line.match(/^\[(\d+):(\d+)\]/);
-    return m ? parseInt(m[1]) * 60 + parseInt(m[2]) : null;
-  }
-
-  const chunks: Array<{ text: string; startTime: number; endTime: number }> = [];
-  let currentLines: string[] = [];
-  let chunkStartTime = parseSeconds(lines[0]) ?? 0;
-
-  for (const line of lines) {
-    const t = parseSeconds(line);
-
-    if (currentLines.length === 0) {
-      chunkStartTime = t ?? chunkStartTime;
-      currentLines.push(line);
-      continue;
-    }
-
-    // Only use time-based splitting when the line carries a real timestamp.
-    // Without timestamps, fall back to pure line-count grouping (every 6 lines).
-    const timeExceeded = t !== null && t - chunkStartTime >= windowSecs;
-
-    if (timeExceeded || currentLines.length >= 6) {
-      chunks.push({
-        text: currentLines.join("\n"),
-        startTime: chunkStartTime,
-        endTime: t ?? chunkStartTime + windowSecs,
-      });
-      currentLines = [line];
-      chunkStartTime = t ?? chunkStartTime + windowSecs;
-    } else {
-      currentLines.push(line);
-    }
-  }
-
-  if (currentLines.length > 0) {
-    chunks.push({
-      text: currentLines.join("\n"),
-      startTime: chunkStartTime,
-      endTime: chunkStartTime + windowSecs,
-    });
-  }
-
-  return chunks;
-}
-
-// ---------------------------------------------------------------------------
-// Raw Qdrant REST search — used wherever @mastra/qdrant lacks filter support.
-// Returns results in { score, payload } shape.
-// ---------------------------------------------------------------------------
-async function qdrantRawSearch(
-  collection: string,
-  vector: number[],
-  topK: number,
-  filter?: object
-): Promise<Array<{ score: number; payload: Record<string, any> }>> {
-  const url = `${process.env.QDRANT_URL}/collections/${collection}/points/search`;
-  const body: Record<string, any> = { vector, limit: topK, with_payload: true };
-  if (filter) body.filter = filter;
-
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "api-key": process.env.QDRANT_API_KEY!,
-    },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    if (res.status === 404) return []; // collection doesn't exist yet — not an error
-    const msg = await res.text().catch(() => "");
-    throw new Error(`Qdrant REST search ${collection} → ${res.status}: ${msg}`);
-  }
-  const data = await res.json();
-  return (data.result || []).map((r: any) => ({
-    score: r.score ?? 0,
-    payload: r.payload ?? {},
-  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -310,34 +175,22 @@ async function runInjectionCheck(text: string): Promise<{ safe: boolean; confide
 // Step 2: Extract items
 // ---------------------------------------------------------------------------
 async function runExtraction(transcript: string): Promise<{ items: ExtractedItem[] }> {
-  const RETRY_DELAYS = [5_000, 15_000, 30_000];
-  let response: Awaited<ReturnType<typeof extractionAgent.generate>> | undefined;
-
-  for (let attempt = 0; ; attempt++) {
-    try {
-      response = await withLLMTrace(
+  // Retries 429 / 5xx (daily quota exhaustion fails fast — see lib/retry.ts).
+  const response = await withRetry(
+    () =>
+      withLLMTrace(
         { model: GENERATION_MODEL_NAME, endpoint: "/api/pipeline", label: "pipeline-extraction" },
         () => extractionAgent.generate([{ role: "user", content: transcript }])
-      );
-      break;
-    } catch (err: any) {
-      const msg = String(err?.message || "");
-      const isThrottle = msg.includes("high demand") || msg.includes("429") || err?.status === 429;
-      // A daily free-tier quota exhaustion won't recover in seconds — don't
-      // burn minutes retrying it; fail fast so the caller degrades gracefully.
-      const isDailyQuota =
-        msg.includes("free_tier") || msg.includes("PerDay") || msg.includes("RESOURCE_EXHAUSTED");
-      if (!isThrottle || isDailyQuota || attempt >= RETRY_DELAYS.length) throw err;
-      await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
-    }
-  }
+      ),
+    { label: "pipeline-extraction" }
+  );
 
-  // Reasoning models (e.g. Qwen3 via Featherless) prefix output with a
+  // Some reasoning models (e.g. Qwen3) prefix output with a
   // <think>...</think> block even for plain non-tool-calling generation.
   // Stripping fenced code blocks isn't enough on its own, so extract from
   // the first '{' to the last '}' — robust to any preamble/postamble noise
   // regardless of tag format.
-  const raw = response!.text;
+  const raw = response.text;
   const firstBrace = raw.indexOf("{");
   const lastBrace = raw.lastIndexOf("}");
   const cleaned =
@@ -436,16 +289,19 @@ async function scoreTrustItems(input: {
 // ---------------------------------------------------------------------------
 // The Enkrypt PII detector (unlike injection_attack) requires an explicit list
 // of entity types to look for — omitting it 400s with "Missing pii.entities".
+// Names follow Enkrypt's entity catalogue (2026.12); the old Presidio-style
+// names (PERSON, CREDIT_CARD, IP_ADDRESS, IBAN_CODE, LOCATION) now 400. A
+// person's name (full_name) is deliberately excluded: meeting items name
+// their owner by design, so it would flag every item.
 const PII_ENTITIES = [
-  "PERSON",
-  "EMAIL_ADDRESS",
-  "PHONE_NUMBER",
-  "CREDIT_CARD",
-  "US_SSN",
-  "IP_ADDRESS",
-  "IBAN_CODE",
-  "US_PASSPORT",
-  "LOCATION",
+  "email_address",
+  "phone_number",
+  "payment_card_number",
+  "us_ssn",
+  "ipv4_address",
+  "iban",
+  "us_passport",
+  "street_address",
 ];
 
 async function enkryptPiiCheck(text: string): Promise<boolean> {
@@ -466,7 +322,7 @@ async function enkryptPiiCheck(text: string): Promise<boolean> {
 
 // ---------------------------------------------------------------------------
 // Step 4: PII redaction — Enkrypt Checkpoint 3
-// Runs AFTER trust scoring and BEFORE any data reaches Supabase or Qdrant.
+// Runs AFTER trust scoring and BEFORE any data is stored or embedded.
 // ---------------------------------------------------------------------------
 async function piiRedact(input: { items: ScoredItem[] }): Promise<{
   redacted_items: ScoredItem[];
@@ -501,7 +357,7 @@ async function piiRedact(input: { items: ScoredItem[] }): Promise<{
 }
 
 // ---------------------------------------------------------------------------
-// Step 5: Persist to Supabase + embed items to Qdrant (meeting_items)
+// Step 5: Persist to Supabase + embed items (item_embeddings, pgvector)
 // ---------------------------------------------------------------------------
 async function persistPipeline(input: {
   meeting_title: string;
@@ -509,6 +365,7 @@ async function persistPipeline(input: {
   scored_items: ScoredItem[];
 }): Promise<{
   meeting_id: string;
+  embed_error: string | null;
   stored_items: StoredItem[];
   items_auto: number;
   items_review: number;
@@ -610,12 +467,17 @@ async function persistPipeline(input: {
 
   // Enkrypt Checkpoint 2 hard gate: quarantined items are still written to
   // Supabase (so a human can triage them in /review — never silently
-  // dropped), but they must NEVER enter Qdrant. Embedding them would let a
+  // dropped), but they must NEVER be embedded. Embedding them would let a
   // quarantined hallucination surface in search, ask-mode citations, or
   // dependency resolution before a human has cleared it.
   const embeddableItems = storedItems.filter((it) => it.review_state !== "quarantined");
 
-  if (embeddableItems.length > 0) {
+  // Embedding is best-effort here: the meeting + items are already saved, so
+  // a vector-store or embedding outage must not turn a successful extraction
+  // into a 500. Item metadata (owner, review_state, meeting title) is not
+  // copied into the vector row — match_items reads it live from items.
+  let embed_error: string | null = null;
+  if (embeddableItems.length > 0) try {
     const textsToEmbed = embeddableItems.map(
       (it) => `[${it.type}] ${it.text}${it.owner ? ` (owner: ${it.owner})` : ""}`
     );
@@ -623,24 +485,17 @@ async function persistPipeline(input: {
       { model: "gemini-embedding-001", endpoint: "/api/pipeline", label: "pipeline-embedding" },
       () => embedMany({ model: embeddingModel, values: textsToEmbed })
     );
-    // Include project_id in payload so dependency resolution can filter by it
-    const metadata = embeddableItems.map((it) => ({
-      item_id: it.id,
-      text: it.text,
-      type: it.type,
-      meeting_id: meeting.id,
-      meeting_title,
-      owner: it.owner || "unassigned",
-      trust_score: it.trust_score,
-      review_state: it.review_state,
-      project_id: PROJECT_ID,
-      supersedes_hint: it.supersedes_hint || "",
-    }));
-    await qdrant.upsert({ indexName: COLLECTION, vectors: embeddings, metadata });
+    await upsertItemEmbeddings(
+      embeddableItems.map((it, i) => ({ item_id: it.id, embedding: embeddings[i] }))
+    );
+  } catch (e) {
+    console.error("Item embedding failed (items still saved to Supabase):", e);
+    embed_error = e instanceof Error ? e.message.slice(0, 200) : "embedding failed";
   }
 
   return {
     meeting_id: meeting.id,
+    embed_error,
     stored_items: storedItems,
     items_auto: storedItems.filter((i) => i.review_state === "auto").length,
     items_review: storedItems.filter((i) => i.review_state === "pending_review").length,
@@ -650,49 +505,33 @@ async function persistPipeline(input: {
 
 // ---------------------------------------------------------------------------
 // Step 6: Chunk transcript and embed to transcript_chunks (P2-8)
-// Creates the collection if it doesn't exist (3072 dims, cosine metric).
 // Chunks by 45-second windows or max 6 lines, whichever comes first.
+// The meeting title is joined live at search time, so it isn't stored here.
 // ---------------------------------------------------------------------------
 async function embedTranscriptChunks(input: {
   transcript: string;
   meeting_id: string;
-  meeting_title: string;
 }): Promise<{ chunks_stored: number }> {
-  const { transcript, meeting_id, meeting_title } = input;
+  const { transcript, meeting_id } = input;
   const chunks = chunkTranscript(transcript);
   if (chunks.length === 0) return { chunks_stored: 0 };
-
-  // Ensure collection exists (idempotent — catch "already exists" errors)
-  try {
-    await qdrant.createIndex({
-      indexName: CHUNKS_COLLECTION,
-      dimension: 3072,
-      metric: "cosine",
-    });
-  } catch {
-    // Collection already exists — fine
-  }
 
   const { embeddings } = await withLLMTrace(
     { model: "gemini-embedding-001", endpoint: "/api/pipeline", label: "pipeline-chunk-embedding" },
     () => embedMany({ model: embeddingModel, values: chunks.map((c) => c.text) })
   );
 
-  const metadata = chunks.map((chunk, i) => ({
-    chunk_text: chunk.text,
-    meeting_id,
-    meeting_title,
-    chunk_index: i,
-    start_time: chunk.startTime,
-    end_time: chunk.endTime,
-    project_id: PROJECT_ID,
-  }));
-
-  await qdrant.upsert({
-    indexName: CHUNKS_COLLECTION,
-    vectors: embeddings,
-    metadata,
-  });
+  await upsertTranscriptChunks(
+    chunks.map((chunk, i) => ({
+      meeting_id,
+      project_id: PROJECT_ID,
+      chunk_index: i,
+      chunk_text: chunk.text,
+      start_time: chunk.startTime,
+      end_time: chunk.endTime,
+      embedding: embeddings[i],
+    }))
+  );
 
   return { chunks_stored: chunks.length };
 }
@@ -700,8 +539,7 @@ async function embedTranscriptChunks(input: {
 // ---------------------------------------------------------------------------
 // Step 7: Dependency resolution (P2-10)
 // For each item with dependency_hints, embeds the hint phrase and searches
-// Qdrant meeting_items filtered by project_id. Links items with similarity > 0.7.
-// Uses raw Qdrant REST so we can pass the project_id payload filter.
+// item embeddings filtered by project_id. Links items with similarity > 0.7.
 // ---------------------------------------------------------------------------
 async function resolveDependencies(input: {
   stored_items: StoredItem[];
@@ -718,30 +556,15 @@ async function resolveDependencies(input: {
 
     for (const hint of item.dependency_hints) {
       const { embedding } = await embed({ model: embeddingModel, value: hint });
-
-      // Raw Qdrant REST search filtered by project_id — @mastra/qdrant has no filter API
-      let matches: Array<{ score: number; payload: Record<string, any> }> = [];
-      try {
-        matches = await qdrantRawSearch(COLLECTION, embedding, 3, {
-          must: [{ key: "project_id", match: { value: project_id } }],
-        });
-      } catch {
-        // Collection may not have project_id indexed yet — fall back to unfiltered
-        const raw = await qdrant.query({
-          indexName: COLLECTION,
-          queryVector: embedding,
-          topK: 3,
-        });
-        matches = raw.map((r: any) => ({ score: r.score ?? 0, payload: r.metadata ?? {} }));
-      }
+      const matches = await searchItems(embedding, { topK: 3, projectId: project_id });
 
       // Best match that is not the item itself
-      const best = matches.find((m) => m.payload?.item_id !== item.id);
+      const best = matches.find((m) => m.item_id !== item.id);
 
       if (best && best.score > 0.7) {
-        resolvedIds.push(best.payload.item_id);
+        resolvedIds.push(best.item_id);
         log.push(
-          `"${item.text.slice(0, 40)}…" → depends on "${String(best.payload.text || "").slice(0, 40)}…" (${best.score.toFixed(2)})`
+          `"${item.text.slice(0, 40)}…" → depends on "${best.text.slice(0, 40)}…" (${best.score.toFixed(2)})`
         );
         dependencies_resolved++;
       }
@@ -773,23 +596,14 @@ async function detectContradictions(input: {
   for (const item of decisions) {
     // Similarity-based contradiction
     const { embedding } = await embed({ model: embeddingModel, value: item.text });
-    const similar: any[] = await qdrant.query({
-      indexName: COLLECTION,
-      queryVector: embedding,
-      topK: 5,
-    });
+    const similar = await searchItems(embedding, { topK: 5 });
 
     for (const match of similar) {
-      const meta = match.metadata as any;
-      if (
-        meta?.meeting_id !== meeting_id &&
-        (match.score ?? 0) > 0.85 &&
-        meta?.text !== item.text
-      ) {
+      if (match.meeting_id !== meeting_id && match.score > 0.85 && match.text !== item.text) {
         await supabase.from("contradictions").insert({
-          item_a_id: meta.item_id,
+          item_a_id: match.item_id,
           item_b_id: item.id,
-          description: `"${item.text.slice(0, 80)}" may contradict "${String(meta.text).slice(0, 80)}" (similarity: ${Number(match.score ?? 0).toFixed(2)})`,
+          description: `"${item.text.slice(0, 80)}" may contradict "${match.text.slice(0, 80)}" (similarity: ${match.score.toFixed(2)})`,
         });
         contradictions_found++;
         break;
@@ -802,22 +616,26 @@ async function detectContradictions(input: {
         model: embeddingModel,
         value: item.supersedes_hint,
       });
-      const supersededMatches: any[] = await qdrant.query({
-        indexName: COLLECTION,
-        queryVector: hintEmbed,
-        topK: 3,
-      });
+      // Only link a decision that actually resembles the hint. Without a
+      // floor, the nearest decision was taken however weak the match — e.g.
+      // hint "use MongoDB" linked to "Use PostgreSQL via Supabase" (0.58)
+      // when the real MongoDB decision wasn't indexed. Short hint phrases
+      // score lower against full sentences than sentence-vs-sentence, hence
+      // a lower bar than the 0.85 contradiction check (true match measured
+      // at 0.69).
+      const SUPERSEDE_MIN_SIMILARITY = 0.65;
+      const supersededMatches = await searchItems(hintEmbed, { topK: 5 });
       const superseded = supersededMatches.find(
         (m) =>
-          (m.metadata as any)?.type === "decision" &&
-          (m.metadata as any)?.meeting_id !== meeting_id
+          m.type === "decision" &&
+          m.meeting_id !== meeting_id &&
+          m.score >= SUPERSEDE_MIN_SIMILARITY
       );
       if (superseded) {
-        const sm = superseded.metadata as any;
         await supabase.from("contradictions").insert({
-          item_a_id: sm.item_id,
+          item_a_id: superseded.item_id,
           item_b_id: item.id,
-          description: `"${item.text.slice(0, 80)}" supersedes "${String(sm.text).slice(0, 80)}" — ${item.supersedes_hint}`,
+          description: `"${item.text.slice(0, 80)}" supersedes "${superseded.text.slice(0, 80)}" — ${item.supersedes_hint}`,
         });
         contradictions_found++;
       }
@@ -863,10 +681,8 @@ async function transcribeAudio(
   // lookup — otherwise fall back to asking Gemini to guess from the audio
   // (falls back further to unlabeled lines if that call fails too).
   if (data.segments && Array.isArray(data.segments) && data.segments.length > 0) {
-    const segments = data.segments.map((seg: { start?: number; text?: string }) => ({
-      start: seg.start ?? 0,
-      text: String(seg.text ?? "").trim(),
-    }));
+    // Drops silence/noise segments Whisper invents text for.
+    const segments = whisperSegments(data);
     if (speakerTimeline && speakerTimeline.length > 0) {
       return applySpeakerTimeline(segments, speakerTimeline);
     }
@@ -883,8 +699,8 @@ async function transcribeAudio(
 // Runs the 7-step pipeline as plain sequential code (extract -> score ->
 // redact-pii -> persist -> embed-chunks -> resolve-deps -> contradictions)
 // instead of an LLM-orchestrated multi-tool agent. The agentic version had
-// one LLM call decide which of 7 tools to invoke next; on Featherless's
-// open-weight models that dynamic tool-selection was unreliable (malformed
+// one LLM call decide which of 7 tools to invoke next; on the open-weight
+// models served by Featherless (the previous provider) that dynamic tool-selection was unreliable (malformed
 // tool-call arguments, or — worse — the model skipping tool execution
 // entirely and fabricating a plausible-looking success summary, confirmed by
 // zero rows written to Supabase despite a 200 response). The sequence here
@@ -1005,31 +821,55 @@ export async function POST(req: NextRequest) {
     // 3. Redact PII (Enkrypt Checkpoint 3)
     const piiResult = await piiRedact({ items: scoring.scored_items });
 
-    // 4. Persist to Supabase + Qdrant
+    // 4. Persist to Supabase + embed items
     const persisted = await persistPipeline({
       meeting_title: title,
       transcript,
       scored_items: piiResult.redacted_items,
     });
 
+    // Steps 5–7 all depend on embeddings + vector search. The extracted items are already saved,
+    // so each runs best-effort: a failure becomes a warning, not a 500.
+    const warnings: string[] = [];
+    if (persisted.embed_error) {
+      warnings.push(`Items saved, but not added to semantic search: ${persisted.embed_error}`);
+    }
+    async function bestEffort<T>(label: string, fallback: T, fn: () => Promise<T>): Promise<T> {
+      try {
+        return await fn();
+      } catch (e) {
+        console.error(`[pipeline] ${label} failed:`, e);
+        warnings.push(`${label} skipped: ${e instanceof Error ? e.message.slice(0, 200) : "failed"}`);
+        return fallback;
+      }
+    }
+
     // 5. Chunk + embed full transcript
-    const chunked = await embedTranscriptChunks({
-      transcript,
-      meeting_id: persisted.meeting_id,
-      meeting_title: title,
-    });
+    const chunked = await bestEffort("Transcript chunk embedding", { chunks_stored: 0 }, () =>
+      embedTranscriptChunks({
+        transcript,
+        meeting_id: persisted.meeting_id,
+      })
+    );
 
     // 6. Resolve dependencies
-    const deps = await resolveDependencies({
-      stored_items: persisted.stored_items,
-      project_id: PROJECT_ID,
-    });
+    const deps = await bestEffort(
+      "Dependency resolution",
+      { dependencies_resolved: 0, log: [] as string[] },
+      () =>
+        resolveDependencies({
+          stored_items: persisted.stored_items,
+          project_id: PROJECT_ID,
+        })
+    );
 
     // 7. Detect contradictions
-    const contradictions = await detectContradictions({
-      stored_items: persisted.stored_items,
-      meeting_id: persisted.meeting_id,
-    });
+    const contradictions = await bestEffort("Contradiction check", { contradictions_found: 0 }, () =>
+      detectContradictions({
+        stored_items: persisted.stored_items,
+        meeting_id: persisted.meeting_id,
+      })
+    );
 
     return NextResponse.json({
       success: true,
@@ -1046,11 +886,13 @@ export async function POST(req: NextRequest) {
         `Extracted ${extraction.items.length} items`,
         `Trust scored ${scoring.scored_items.length} items`,
         `PII scan: ${piiResult.pii_found} token(s) redacted`,
-        `Stored ${persisted.stored_items.length} items to Supabase + Qdrant`,
+        `Stored ${persisted.stored_items.length} items to Supabase${persisted.embed_error ? "" : " + vector store"}`,
         `Chunked transcript into ${chunked.chunks_stored} segments`,
         `Resolved ${deps.dependencies_resolved} dependencies`,
         `Contradiction check: ${contradictions.contradictions_found} conflict(s) found`,
+        ...warnings.map((w) => `⚠ ${w}`),
       ],
+      ...(warnings.length ? { warnings } : {}),
     });
   } catch (error: any) {
     console.error("Pipeline error:", error);

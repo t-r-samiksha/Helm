@@ -2,36 +2,31 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { google } from "@ai-sdk/google";
 
 /**
- * Text generation runs on Featherless.ai (OpenAI-compatible), not Gemini.
- * Gemini's free tier is unworkable here: gemini-2.5-flash/2.5-flash-lite
- * return 404 "no longer available to new users" on newly-created API keys,
- * gemini-2.0-flash/2.0-flash-lite return 429 with limit:0 (zero free quota),
- * and the one model that does work (gemini-flash-latest) caps at 20 free
- * requests/day.
+ * Text generation runs on Groq (OpenAI-compatible), using the same
+ * GROQ_API_KEY as Whisper transcription. Default model: openai/gpt-oss-120b,
+ * chosen because in extraction tests it copied source_quote verbatim from
+ * the transcript, and Enkrypt adherence scoring depends on that.
  *
- * The pipeline (app/api/pipeline/route.ts) used to run an LLM-orchestrated
- * supervisor agent that dynamically chose which of 7 tools to call next via
- * function-calling. That was unreliable on Featherless's open-weight models
- * (Qwen3-32B emitted malformed tool-call arguments; with a workaround
- * applied it skipped tool execution entirely and fabricated a plausible
- * success summary — confirmed by zero rows written to Supabase despite a
- * 200 response). The pipeline is now plain sequential code instead, so it
- * no longer needs multi-tool function-calling reliability from the model at
- * all — only the extraction step still calls an LLM, for turning transcript
- * text into structured items via a single prompted JSON response, which
- * Featherless handles fine.
+ * History: Gemini's free tier was unworkable (404 on new keys for 2.5-flash,
+ * limit:0 on 2.0-flash, 20 req/day on flash-latest). Generation then moved to
+ * Featherless (Qwen3-32B) until that account's subscription lapsed (403
+ * "upgrade_required"), which silently zeroed extraction.
  *
- * Embeddings (gemini-embedding-001) stay on Gemini everywhere — separate
- * quota bucket, required to match the existing Qdrant collection's vector
- * dimension, unaffected by any of the above.
+ * The pipeline (app/api/pipeline/route.ts) is plain sequential code, not an
+ * LLM-orchestrated tool-calling agent, so the model only needs to return one
+ * prompted JSON response per extraction.
+ *
+ * Embeddings (gemini-embedding-001) stay on Gemini everywhere: separate
+ * quota bucket, and its 3072-dim output must match the halfvec(3072)
+ * columns in supabase/pgvector.sql.
  */
 export const GENERATION_MODEL_NAME =
-  process.env.FEATHERLESS_MODEL || "Qwen/Qwen3-32B";
+  process.env.GROQ_MODEL || "openai/gpt-oss-120b";
 
-const featherless = createOpenAICompatible({
-  name: "featherless",
-  baseURL: "https://api.featherless.ai/v1",
-  apiKey: process.env.FEATHERLESS_API_KEY,
+const groq = createOpenAICompatible({
+  name: "groq",
+  baseURL: "https://api.groq.com/openai/v1",
+  apiKey: process.env.GROQ_API_KEY,
 });
 
 /**
@@ -40,11 +35,11 @@ const featherless = createOpenAICompatible({
  * string/config shapes), so this same export covers both Mastra Agent
  * construction and direct generateText/generateObject calls.
  */
-export const generationModel = featherless(GENERATION_MODEL_NAME);
+export const generationModel = groq(GENERATION_MODEL_NAME);
 
 /**
- * Real Gemini model name/instance — for the one call site that needs actual
- * Gemini capability Featherless doesn't have: audio-file understanding for
+ * Real Gemini model name/instance — for the one call site that needs
+ * Gemini's audio-file understanding for
  * speaker diarization in lib/diarize.ts. Do NOT use for plain text
  * generation; use generationModel instead.
  */
@@ -52,8 +47,9 @@ export const GEMINI_ONLY_MODEL_NAME = process.env.GEMINI_MODEL || "gemini-flash-
 export const geminiModel = google(GEMINI_ONLY_MODEL_NAME);
 
 /**
- * Reasoning models (Qwen3 via Featherless) prefix prose output with a
- * <think>...</think> chain-of-thought block. For JSON call sites the pipeline
+ * Some reasoning models (e.g. Qwen3) prefix prose output with a
+ * <think>...</think> chain-of-thought block. Kept as a safety net so swapping
+ * GROQ_MODEL to such a model never leaks reasoning. For JSON call sites the pipeline
  * slices to the outer braces, but prose answers (search "ask" mode, project
  * briefs) must strip the reasoning explicitly or it leaks into the UI.
  */

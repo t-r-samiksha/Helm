@@ -52,10 +52,7 @@ const draftNudgeStep = createStep({
   outputSchema: draftOutputSchema,
   execute: async ({ inputData }) => {
     const { item_id, item_text, owner, deadline, days_overdue, tier, manager_cc } = inputData;
-    // "/no_think" disables Qwen3's long chain-of-thought — without it the model
-    // streams a huge <think> block that intermittently trips Featherless's
-    // gateway timeout (504) on this step. Short prompt in, short message out.
-    const prompt = `/no_think Draft a Tier ${tier} follow-up for this overdue task:
+    const prompt = `Draft a Tier ${tier} follow-up for this overdue task:
 - Task: "${item_text}"
 - Owner: ${owner}
 - Deadline was: ${deadline}
@@ -65,7 +62,7 @@ ${tier === 1 ? "Keep it gentle — this is the first nudge." : "This is an escal
     }`;
 
     const response = await followupAgent.generate([{ role: "user", content: prompt }]);
-    // Qwen3 (Featherless) prefixes a <think> block — strip it so the emailed
+    // Strip any <think> block (some reasoning models emit one) so the emailed
     // nudge and the Enkrypt policy check see only the message text.
     return { item_id, item_text, owner, draft: stripReasoning(response.text), tier };
   },

@@ -8,14 +8,14 @@
 **extract → validate → remember → monitor → act → reason.**
 
 [![Mastra](https://img.shields.io/badge/Mastra-Agents%20%C2%B7%20Workflows%20%C2%B7%20Evals-000000?style=for-the-badge)](https://mastra.ai)
-[![Qdrant](https://img.shields.io/badge/Qdrant-Vector%20Memory-DC244C?style=for-the-badge)](https://qdrant.tech)
+[![pgvector](https://img.shields.io/badge/Supabase%20pgvector-Vector%20Memory-3ECF8E?style=for-the-badge)](https://supabase.com/docs/guides/database/extensions/pgvector)
 [![Enkrypt AI](https://img.shields.io/badge/Enkrypt%20AI-4%20Safety%20Checkpoints-6E56CF?style=for-the-badge)](https://enkryptai.com)
 
 ![Next.js](https://img.shields.io/badge/Next.js%2016-black?style=flat-square&logo=next.js)
 ![Supabase](https://img.shields.io/badge/Supabase-3ECF8E?style=flat-square&logo=supabase&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
-![Gemini](https://img.shields.io/badge/Gemini%202.5%20Flash-4285F4?style=flat-square&logo=google&logoColor=white)
-![Groq](https://img.shields.io/badge/Groq%20Whisper-F55036?style=flat-square)
+![Gemini](https://img.shields.io/badge/Gemini%20Embeddings-4285F4?style=flat-square&logo=google&logoColor=white)
+![Groq](https://img.shields.io/badge/Groq%20gpt--oss%20%2B%20Whisper-F55036?style=flat-square)
 
 *HiDevs × Mastra AI Agent Hackathon 2026 — Track: AI Meeting Intelligence & Action Command Center*
 
@@ -42,10 +42,10 @@ Helm is an **AI Chief of Staff** that turns meetings into tracked, trustworthy, 
 
 ```
 Record  ->  Transcribe  ->  Extract  ->  Validate  ->  Remember  ->  Monitor  ->  Follow-up  ->  Strategic Intelligence
-(Jitsi)    (Groq Whisper)  (Mastra)    (Enkrypt x4)   (Qdrant)     (workflow)  (HITL approval)   (5 insight engines)
+(Jitsi)    (Groq Whisper)  (Mastra)    (Enkrypt x4)   (pgvector)   (workflow)  (HITL approval)   (5 insight engines)
 ```
 
-Helm doesn't just take notes — **it chases outcomes.** Every extracted item carries a *visible trust score* earned from a 4-checkpoint Enkrypt safety pipeline. Overdue commitments are flipped to at-risk by a rule-based state machine. Follow-up nudges are drafted by an agent, policy-screened, and **suspended for human approval** before a single email goes out. And because every decision lives in Qdrant, Helm catches contradictions across meetings and answers *"why did we switch databases?"* with citations.
+Helm doesn't just take notes — **it chases outcomes.** Every extracted item carries a *visible trust score* earned from a 4-checkpoint Enkrypt safety pipeline. Overdue commitments are flipped to at-risk by a rule-based state machine. Follow-up nudges are drafted by an agent, policy-screened, and **suspended for human approval** before a single email goes out. And because every decision is embedded in vector memory (Supabase pgvector), Helm catches contradictions across meetings and answers *"why did we switch databases?"* with citations.
 
 ---
 
@@ -67,18 +67,17 @@ flowchart TB
     end
 
     subgraph MAS[Mastra Agents & Workflows]
-        SUP[supervisorAgent<br/>orchestrates 9 tools]
-        EX[extractionAgent]
-        ASK[askAgent - RAG]
-        BRF[briefAgent]
+        EX[extractionAgent<br/>one shared prompt]
+        ASK[Ask - RAG over 3 tables]
+        BRF[Project brief]
         FUP[followupHitlWorkflow<br/>suspend / resume]
         SCOR[4 eval scorers]
     end
 
-    subgraph MEM[Qdrant Memory - 3072-d cosine]
-        Q1[(meeting_items)]
+    subgraph MEM[Vector Memory - Supabase pgvector, halfvec 3072-d, HNSW cosine]
+        Q1[(item_embeddings)]
         Q2[(transcript_chunks)]
-        Q3[(documents)]
+        Q3[(document_chunks)]
     end
 
     subgraph OUT[Dashboard & Follow-up]
@@ -91,18 +90,20 @@ flowchart TB
     J --> W --> C1
     U --> C1
     C1 -->|safe| EX --> C2 --> C3
-    SUP -.orchestrates.-> EX & C2 & C3
     C3 --> PG[(Supabase Postgres)]
     C3 -->|non-quarantined| Q1
     EX -.evaluated by.-> SCOR
     PG --> FUP --> C4 --> AQ
     Q1 & Q2 & Q3 --> ASK
+    Q1 & Q2 --> BRF
     Q1 --> SI
     PG --> D
     PG --> RQ
 ```
 
-**Trust routing:** `> 0.85 -> auto` (dashboard) · `0.60–0.85 -> review` · `< 0.60 -> quarantine` (never embedded into Qdrant).
+**Trust routing:** `> 0.85 -> auto` (dashboard) · `0.60–0.85 -> review` · `< 0.60 -> quarantine` (never embedded, so never searchable).
+
+**How the upload pipeline runs (`POST /api/pipeline`):** injection gate → extraction → Enkrypt trust scoring → PII redaction → save to Supabase → embed items + transcript chunks → dependency linking → contradiction / supersede detection. The steps run as **fixed sequential code**: an LLM-orchestrated supervisor that picked the next tool itself proved unreliable on open-weight models (it once reported success while writing nothing), so only extraction uses the LLM. Every vector step is best-effort: a failure returns a warning, never a lost upload.
 
 ---
 
@@ -110,11 +111,11 @@ flowchart TB
 
 | Feature | What it does |
 |---|---|
-| **Live meeting rooms** | Jitsi rooms (`/rooms/[id]`) where the host's browser auto-records mic + shared-tab audio hands-free, with a live speaker timeline for free deterministic diarization |
-| **AI extraction** | Extracts decisions, action items, deadlines, dependencies, and assignees as structured Zod-validated JSON — resolving first-person pronouns to speaker names |
-| **Trust score on every item** | Enkrypt adherence (grounded in source quote?) + relevancy → a visible 0–1 trust score; fabricated claims score 0 and are quarantined |
+| **Live meeting rooms** | Jitsi rooms (`/rooms/[id]`) where the host's browser auto-records the mic hands-free; one tap adds the meeting tab's audio to the *same* recording. Jitsi's live speaker timeline labels each transcript line by who spoke most of it (lag-corrected), and silence segments Whisper invents text for are dropped |
+| **AI extraction** | One shared extraction prompt (uploads, recordings, evals) → decisions, action items, deadlines, dependencies, and assignees as structured Zod-validated JSON — resolving first-person pronouns to speaker names, attaching dependencies to the item that is *waiting*, and flagging reversals with a `supersedes_hint` |
+| **Trust score on every item** | Enkrypt adherence (grounded in the source transcript line?) + relevancy → a visible 0–1 trust score; fabricated claims score 0 and are quarantined |
 | **4 Enkrypt safety checkpoints** | Injection · adherence/hallucination · PII · outbound policy — two are hard gates |
-| **Cross-meeting memory + contradictions** | Qdrant similarity + explicit supersede resolution flag when a new decision conflicts with an older one |
+| **Cross-meeting memory + contradictions** | Vector similarity (> 0.85) + explicit supersede matching (> 0.65) flag when a new decision conflicts with or replaces an older one |
 | **Lifecycle state machine** | `Open → In Progress → At Risk → Blocked → Done` driven by deadline / silence / dependency rules |
 | **HITL follow-up approval queue** | The follow-up workflow `suspend()`s with a drafted nudge; a manager approves/rejects to `resume()` it — nothing sends without a human tap |
 | **Tiered escalation** | Tier 1 friendly nudge → assignee · Tier 2 firmer + CC the owner's manager · Tier 3 urgent flag |
@@ -129,13 +130,13 @@ flowchart TB
 
 ## Mandatory Stack Integration
 
-> Helm ships **two Mastra surfaces**: the standalone Mastra backend (`helm`, deployed on Railway) is the full agent project — **5 agents, 5 tools, 5 workflows, 4 scorers, composite storage + observability**; the deployed Next.js app (`helm-web`, Vercel) **embeds a load-bearing subset** (6 workflows, 2 agents, 4 scorers, LibSQL store) executed directly by API routes. Everything below is registered and executed — not decorative.
+> Helm ships **two Mastra surfaces**: the standalone Mastra backend (`helm`, deployed on Railway) is the full agent project — **5 agents, 5 tools, 5 workflows, 4 scorers, composite storage + observability**; the deployed Next.js app (`helm-web`, Vercel) **embeds a load-bearing subset** (6 workflows, 2 agents, 4 scorers, LibSQL store) executed directly by API routes. The website runs on `helm-web` alone; it does not call the Railway backend.
 
 ### Mastra Integration — Agents · Workflows · Tools · Evals
 
 **Registration (`Helm/src/mastra/index.ts`):** `new Mastra({ workflows, agents, tools, scorers, storage, observability, logger })` with a `MastraCompositeStore` (LibSQL default + DuckDB observability domain), `Observability` (`MastraStorageExporter` + `MastraPlatformExporter` + `SensitiveDataFilter`), and a `PinoLogger`.
 
-#### Agents (5)
+#### Agents (5, standalone backend)
 
 | Agent | Model | Role |
 |---|---|---|
@@ -145,7 +146,7 @@ flowchart TB
 | **`askAgent`** | `gemini-2.5-flash` | RAG knowledge assistant — calls `qdrantSearch` across `meeting_items` + `transcript_chunks` + `documents`, answers **only** from results, cites `[Meeting Title]`, and **skips quarantined items**. |
 | **`briefAgent`** | `gemini-2.5-flash` | Synthesizes a structured project brief (Goal / Progress / Completed / Pending / Responsibilities / Key Decisions) from the top-20 Qdrant results, with inline citations. |
 
-> **Model note:** backend agents run on **Gemini 2.5 Flash** (`google/gemini-2.5-flash`). In the *deployed web pipeline*, text generation was migrated to **Featherless (`Qwen3-32B`)** after Gemini's free tier hit hard quota walls at deploy time — a one-line swap thanks to Mastra's provider-agnostic `Agent.model`. Gemini is retained for **embeddings + audio diarization** (a separate quota bucket).
+> **Model note:** backend agents run on **Gemini 2.5 Flash** (`google/gemini-2.5-flash`). The *deployed web app* generates text with **Groq `openai/gpt-oss-120b`** (set by `GROQ_MODEL`), using the same `GROQ_API_KEY` as Whisper transcription. It moved first from Gemini (free-tier quota walls) to Featherless `Qwen3-32B`, then to Groq when that subscription lapsed; `gpt-oss-120b` was chosen because it copies source quotes verbatim, which Enkrypt adherence scoring depends on. Each swap was one line in `lib/model.ts` thanks to Mastra's provider-agnostic `Agent.model`. Gemini is retained for **embeddings + audio diarization**.
 
 #### Workflows (real `createWorkflow` / `createStep` graphs)
 
@@ -158,9 +159,11 @@ flowchart TB
 | **`strategicInsightWorkflow`** | `seed` → 5 engine steps → `sort-signals` | No |
 | **`pipelineSupervisorWorkflow`** *(helm-web)* | `extract → validate-schema → trust-score → pii-check → eval-score` | No |
 
-**HITL, in detail:** `followupHitlWorkflow` drafts a nudge, runs the Enkrypt policy gate, then `suspend({ draft, owner, policy_passed })` and stops. `POST /api/followup/draft` persists the draft and keeps the live `Run` in memory keyed by `escalation_id`; when a manager approves at `/followups`, `POST /api/followup/resolve` calls `run.resume({ step: "human-approval", resumeData: { approved } })` on that exact run. The decision is durably recorded in `escalation_logs` either way — **nothing is sent without a human tap.**
+**HITL, in detail:** `followupHitlWorkflow` drafts a nudge, runs the Enkrypt policy gate, then `suspend({ draft, owner, policy_passed })` and stops. `POST /api/followup/draft` persists the draft and keeps the live `Run` in memory keyed by `escalation_id`; when a manager approves at `/followups`, `POST /api/followup/resolve` calls `run.resume({ step: "human-approval", resumeData: { approved } })` on that exact run when it is still in memory (same server instance). On serverless hosting the draft and approve requests usually land on different instances, so the decision is recorded in `escalation_logs` and the email is sent from there — **either way, nothing is sent without a human tap.**
 
-#### Tools (5 registered `createTool`)
+#### Tools (5 registered `createTool`, standalone backend)
+
+These belong to the Railway backend and still target Qdrant; the web app does its vector work through `helm-web/lib/vector-store.ts` (see below).
 
 | Tool | Purpose |
 |---|---|
@@ -182,26 +185,36 @@ Backend: Mastra `Observability` with storage + platform exporters and a `Sensiti
 
 ---
 
-### Qdrant Integration
+### Vector Memory — Supabase pgvector
 
-Qdrant is Helm's **long-term semantic memory** — the substrate for search, cited Q&A, dependency linking, contradiction detection, and two strategic engines. We use `@mastra/qdrant` (`QdrantVector`) for upserts/collection management **and** raw Qdrant REST for payload-filtered search the SDK doesn't expose.
+Vector memory is the substrate for search, cited Q&A, dependency linking, contradiction detection, and two strategic engines. It lives in the **same Supabase Postgres** as the rest of the data, via the `pgvector` extension: no extra service, account, or env vars.
 
-**Collections (3 · all 3072-d cosine, `gemini-embedding-001`):**
+> **History:** for the hackathon this layer ran on **Qdrant Cloud**. The free cluster was deleted after a long idle period, and new free clusters now require a card, so in December 2026 the web app moved to pgvector. Vectors were rebuilt from Supabase, which always held the source data. The standalone Railway backend's Qdrant tools were left as they were.
 
-| Collection | Payload | Purpose |
+**Setup:** run [`helm-web/supabase/pgvector.sql`](helm-web/supabase/pgvector.sql) once in the Supabase SQL Editor. Code: [`helm-web/lib/vector-store.ts`](helm-web/lib/vector-store.ts).
+
+**Tables (3 · `halfvec(3072)` · HNSW cosine index · `gemini-embedding-001`):**
+
+| Table | Columns | Purpose |
 |---|---|---|
-| **`meeting_items`** | `item_id, text, type, project_id, meeting_id, owner, trust_score, review_state, meeting_title, supersedes_hint` | Dependency resolution, contradiction detection, cross-project matching |
-| **`transcript_chunks`** | `chunk_text, meeting_id, meeting_title, chunk_index, start_time, end_time, project_id` | Fine-grained "time-travel" search + source citations |
-| **`documents`** | `chunk_text, document_name, project_id` | RAG over uploaded project docs |
+| **`item_embeddings`** | `item_id` (→ `items`, cascade delete), `embedding` | Dependency resolution, contradiction detection, cross-project matching, Ask, project brief |
+| **`transcript_chunks`** | `meeting_id` (→ `meetings`, cascade), `chunk_index, chunk_text, start_time, end_time, project_id, embedding` | Fine-grained "time-travel" search + source citations (uploads *and* live recordings) |
+| **`document_chunks`** | `document_id` (→ `documents`, cascade), `chunk_index, chunk_text, project_id, embedding` | RAG over uploaded project docs |
+
+`halfvec` keeps the existing 3072-d Gemini embeddings unchanged (the standard `vector` index caps at 2000 dimensions; `halfvec` HNSW supports up to 4000) at half the storage.
+
+**Search functions** (`match_items`, `match_transcript_chunks`, `match_document_chunks`) return a 0–1 cosine similarity, called from server code with `supabase.rpc`.
 
 **How it's used:**
 
-- **Hybrid search** — vector similarity + payload filters. Dependency resolution filters `must: project_id`; search excludes `must_not: review_state == "quarantined"`. Falls back gracefully when a keyword index isn't built yet (`400 Index required → unfiltered + JS post-filter`; `404 → []`).
-- **Cross-meeting contradiction detection** — each new decision is embedded and searched; a **> 0.85**-similar decision from a *different* meeting is written to the `contradictions` table. Explicit `supersedes_hint` phrases are embedded and matched to the overturned decision.
-- **Dependency resolution** — `dependency_hints` embedded + searched (filtered by project); matches **> 0.7** populate `depends_on`, which the risk monitor then uses for the "blocked" rule.
-- **RAG for the ask agent** — one query embedding fans out across all 3 collections; the assistant answers only from results with `[Meeting Title]` citations and refuses to fabricate.
-- **Semantic dedup / cross-project** — the `cross-project` insight engine finds **> 0.88** parallels in other projects' decisions; the `recurring-blocker` engine clusters dependency-hint embeddings at **> 0.8** cosine.
-- **Quarantine invariant** — low-trust (`quarantined`) items are written to Postgres for human triage but **never embedded**, so a hallucination can't surface in search or citations.
+- **Filtered search:** vector similarity plus SQL filters on `project_id`. `match_items` joins `items`/`meetings` at query time, so **review state, owner and meeting title are always live**: an item a reviewer later quarantines drops out of search immediately (a copied vector payload would have gone stale).
+- **Cross-meeting contradiction detection:** each new decision is embedded and searched; a **> 0.85**-similar decision from a *different* meeting is written to `contradictions`. A decision with a `supersedes_hint` (e.g. "use MongoDB") is linked to the earlier decision it replaces when that decision scores **≥ 0.65** (short hint phrases score lower against full sentences than sentence-vs-sentence).
+- **Dependency resolution:** `dependency_hints` (always on the item that is *waiting*) are embedded and searched within the project; matches **> 0.7** populate `depends_on`, which the risk monitor uses for the "blocked" rule.
+- **RAG for Ask:** one query embedding fans out across all 3 tables; the assistant answers only from results with `[Meeting Title]` citations and refuses to fabricate.
+- **Cross-project:** the `cross-project` insight engine finds **> 0.88** parallels in other projects' decisions; the `recurring-blocker` engine clusters dependency-hint embeddings at **> 0.8** cosine.
+- **Quarantine invariant:** quarantined items are saved to Postgres for human triage but **never embedded**, so a hallucination can't surface in search or citations.
+- **Locked down:** row-level security is on with no policies and the search functions are revoked from `anon`/`authenticated`, so only server routes (service-role key) can read or write vectors.
+- **Resilient:** vector reads and writes retry transient network errors and rate limits (`lib/retry.ts`).
 
 ---
 
@@ -213,7 +226,7 @@ Enkrypt is Helm's **safety spine** — four checkpoints wrapping the pipeline en
 |---|---|---|---|
 | **1** | **Prompt injection** | `injection_attack` → `/guardrails/detect`, on the **raw transcript before any LLM** | **HARD GATE** — HTTP 400, pipeline halts |
 | **2** | **Adherence + Hallucination** | `/guardrails/adherence` + `/guardrails/relevancy`, per item | → trust score → 3-tier routing |
-| **3** | **PII** | `pii` (+ explicit `entities`) → `/guardrails/detect` | Detect + regex-redact **before** storage |
+| **3** | **PII** | `pii` (+ explicit `entities` from Enkrypt's catalogue: `email_address`, `phone_number`, `payment_card_number`, …) → `/guardrails/detect` | Detect + regex-redact **before** storage |
 | **4** | **Policy / Relevancy** | `policy_violation` (+ `policy_text`) + `toxicity` on follow-up drafts | **HARD GATE** — HTTP 422, draft blocked |
 
 **Trust score computation & 3-tier routing** (`scoreTrustItems`):
@@ -230,7 +243,9 @@ const review_state = trust_score >= 0.85 ? "auto"
 The signature demo case: a fabricated **"$50k budget approved"** with no grounding scores `adherence 0 → 0.0 → quarantined`, lands in the review queue (red band), and is **absent from search**. Real per-check scores are stored in each item's `enkrypt_checks` JSON and surfaced as colored trust badges throughout the UI.
 
 **Fallback mechanisms (documented, not hidden):**
-- Enkrypt's **PII detector 400s** without an explicit `entities` list (`"Missing pii.entities"`). We send the entity list; if the call still fails, a **deterministic regex redactor** (PAN, card, Aadhaar, email, phone) is the fail-safe — it fails *safe*, not open, and runs before any data reaches Supabase or Qdrant.
+- Enkrypt's **PII detector 400s** without an explicit `entities` list (`"Missing pii.entities"`), and rejects names outside its current catalogue (the older `PERSON` / `CREDIT_CARD` style now 400s). We send catalogue names; person names are deliberately excluded, because every item names its owner. If the call still fails, a **deterministic regex redactor** (PAN, card, Aadhaar, email, phone) is the fail-safe — it fails *safe*, not open, and runs before any data is stored or embedded.
+- Adherence is checked against the **full transcript line** (`[MM:SS] Name: …`), not just the bare quote: "I will finish the login API" doesn't name anyone, so "Rahul will finish the login API" would otherwise be wrongly quarantined.
+- Enkrypt calls retry on its per-minute rate limit (429) instead of failing the upload.
 - The policy check (**CP4**) **fails closed** — if Enkrypt is unreachable, `policy_passed = false`, so a human still reviews. The toxicity response is an array (`[] = clean`), handled correctly.
 
 ---
@@ -240,10 +255,10 @@ The signature demo case: a fabricated **"$50k budget approved"** with no groundi
 | Layer | Technology |
 |---|---|
 | **Frontend** | Next.js 16 (App Router) · TypeScript · Tailwind CSS v4 · lucide-react · recharts · react-big-calendar · @dnd-kit · @jitsi/react-sdk |
-| **Agent Runtime** | Mastra (`@mastra/core`, `@mastra/libsql`, `@mastra/qdrant`, `@mastra/duckdb`, `@mastra/observability`) · Node.js |
-| **AI** | Google **Gemini 2.5 Flash** (backend agents) · **Featherless Qwen3-32B** (deployed web generation) · **Gemini `gemini-embedding-001`** 3072-d embeddings · **Groq `whisper-large-v3`** transcription |
+| **Agent Runtime** | Mastra (`@mastra/core`, `@mastra/libsql`; backend also `@mastra/qdrant`, `@mastra/duckdb`, `@mastra/observability`) · Node.js |
+| **AI** | **Groq `openai/gpt-oss-120b`** (web app generation) · Google **Gemini 2.5 Flash** (backend agents) · **Gemini `gemini-embedding-001`** 3072-d embeddings · **Groq `whisper-large-v3`** transcription |
 | **Database** | Supabase — Postgres + Realtime + Auth |
-| **Vector DB** | Qdrant Cloud (3 collections, 3072-d cosine) |
+| **Vector DB** | Supabase **pgvector** (3 tables, `halfvec(3072)`, HNSW cosine) — formerly Qdrant Cloud |
 | **Safety** | Enkrypt AI Guardrails (4 checkpoints) |
 | **Email / Notify** | Resend · Slack webhooks |
 | **Deployment** | Vercel (web) + Railway (Mastra backend) |
@@ -271,10 +286,14 @@ Helm/
 │   │   │   │                        #   weekly-report, strategic-insight, pipeline-supervisor
 │   │   │   ├── scorers/             #   4 deterministic eval scorers
 │   │   │   └── schemas/             #   shared Zod item schema
+│   │   ├── vector-store.ts          # pgvector writes + searches (match_* RPCs)
+│   │   ├── transcript-chunks.ts     # shared ~45s transcript chunker
+│   │   ├── retry.ts                 # retry for 429 / 5xx / network drops
 │   │   ├── model.ts  security.ts  observability.ts  mailer.ts  diarize.ts
+│   ├── supabase/pgvector.sql        # one-time vector schema (run in SQL Editor)
 │   └── package.json
 │
-└── Helm/  (helm-mastra)             # Standalone Mastra backend  (Railway)
+└── Helm/  (helm-mastra)             # Standalone Mastra backend  (Railway; not used by the website)
     └── src/mastra/
         ├── index.ts                 # Mastra({ 5 agents, 5 tools, 5 workflows, 4 scorers,
         │                            #          CompositeStore + Observability + Pino })
@@ -319,8 +338,9 @@ npm install
 cp .env.example .env            # backend uses SUPABASE_URL (no NEXT_PUBLIC_ prefix)
 npm run dev                     # -> Mastra dev playground
 
-# 3 - One-time DB setup: GET /api/setup-db returns idempotent SQL
-#     to paste into the Supabase SQL Editor (creates the extended tables).
+# 3 - One-time DB setup, both in the Supabase SQL Editor:
+#     a) GET /api/setup-db returns idempotent SQL for the extended tables
+#     b) run helm-web/supabase/pgvector.sql for vector memory
 ```
 
 ---
@@ -334,19 +354,17 @@ NEXT_PUBLIC_SUPABASE_URL=          # Supabase project URL
 NEXT_PUBLIC_SUPABASE_ANON_KEY=     # anon key (client)
 SUPABASE_SERVICE_ROLE_KEY=         # service-role key (server routes)
 NEXT_PUBLIC_SITE_URL=              # canonical origin for auth email links (prod)
-QDRANT_URL=                        # Qdrant Cloud endpoint
-QDRANT_API_KEY=                    # Qdrant API key
-QDRANT_COLLECTION=                 # items collection (default meeting_items)
 GOOGLE_GENERATIVE_AI_API_KEY=      # Gemini embeddings + audio diarization
-FEATHERLESS_API_KEY=               # text generation (Qwen3-32B)
-FEATHERLESS_MODEL=                 # e.g. Qwen/Qwen3-32B
-GROQ_API_KEY=                      # Whisper transcription
+GROQ_API_KEY=                      # Whisper transcription + text generation
+GROQ_MODEL=                        # optional, default openai/gpt-oss-120b
 ENKRYPT_API_KEY=                   # 4 safety checkpoints
 RESEND_API_KEY=                    # email delivery (optional -> console fallback)
 RESEND_FROM=                       # verified sender (optional)
 SLACK_WEBHOOK_URL=                 # reminder / report digests (optional)
 NEXT_PUBLIC_JITSI_DOMAIN=          # meeting host (default meet.jit.si)
 ```
+
+Vector memory needs no variables of its own: it uses the Supabase URL and service-role key.
 
 **`Helm/.env`** (standalone Mastra backend) uses **non-prefixed** `SUPABASE_URL` / `SUPABASE_ANON_KEY` plus `GOOGLE_GENERATIVE_AI_API_KEY`, `QDRANT_*`, `ENKRYPT_API_KEY`, `GROQ_API_KEY`, `SLACK_WEBHOOK_URL`.
 
@@ -359,7 +377,7 @@ NEXT_PUBLIC_JITSI_DOMAIN=          # meeting host (default meet.jit.si)
 | **Frontend (Next.js + embedded Mastra)** | https://helm-gray.vercel.app |
 | **Mastra Backend (playground / observability)** | https://hidevs-production.up.railway.app |
 | **Database** | Supabase Cloud (Postgres + Realtime + Auth) |
-| **Vector DB** | Qdrant Cloud |
+| **Vector DB** | Supabase pgvector (same project) |
 
 ---
 
@@ -374,11 +392,11 @@ A **2-person team** competing in the **HiDevs × Mastra AI Agent Hackathon 2026 
 
 ## Hackathon Context
 
-Built for the **"AI Meeting Intelligence & Action Command Center"** track of the HiDevs × Mastra AI Agent Hackathon 2026, judged by engineers from **Mastra, Qdrant, and Enkrypt AI**. Helm was designed to maximize the three weighted integration criteria — **Mastra depth (agents · workflows · tools · evals · HITL), Qdrant quality (multi-collection hybrid search · contradiction detection · RAG), and Enkrypt coverage (4 checkpoints · trust tiers · quarantine)** — while proving real problem impact: *closing the loop between what a meeting decides and what actually gets done, safely.*
+Built for the **"AI Meeting Intelligence & Action Command Center"** track of the HiDevs × Mastra AI Agent Hackathon 2026, judged by engineers from **Mastra, Qdrant, and Enkrypt AI**. Helm was designed to maximize the three weighted integration criteria — **Mastra depth (agents · workflows · tools · evals · HITL), Qdrant quality (multi-collection hybrid search · contradiction detection · RAG), and Enkrypt coverage (4 checkpoints · trust tiers · quarantine)** — while proving real problem impact: *closing the loop between what a meeting decides and what actually gets done, safely.* (The vector layer was judged on Qdrant; it has since moved to Supabase pgvector, see [Vector Memory](#vector-memory--supabase-pgvector).)
 
 <div align="center">
 
 **Helm — turning meetings into tracked, trustworthy, executed work.**
-Built on Mastra · Qdrant · Enkrypt AI
+Built on Mastra · Supabase pgvector · Enkrypt AI
 
 </div>

@@ -4,12 +4,9 @@ import { GENERATION_MODEL_NAME, generationModel, stripReasoning } from "@/lib/mo
 import { embed, generateText } from "ai";
 import { checkRateLimit, clientKey, sanitizeInput, securityHeaders } from "@/lib/security";
 import { withLLMTrace } from "@/lib/observability";
+import { searchDocumentChunks, searchItems, searchTranscriptChunks } from "@/lib/vector-store";
 
 const embeddingModel = google.textEmbeddingModel("gemini-embedding-001");
-
-const COLLECTION = process.env.QDRANT_COLLECTION || "meeting_items";
-const CHUNKS_COLLECTION = "transcript_chunks";
-const DOCUMENTS_COLLECTION = "documents";
 
 const KNOWLEDGE_ASSISTANT_PROMPT = `You are Helm's knowledge assistant. Answer the user's question using ONLY the meeting context provided below. Rules:
 - Cite sources inline with [Meeting Title].
@@ -18,67 +15,19 @@ const KNOWLEDGE_ASSISTANT_PROMPT = `You are Helm's knowledge assistant. Answer t
 - If the context doesn't contain enough information, say so honestly — never fabricate facts.`;
 
 // ---------------------------------------------------------------------------
-// Raw Qdrant REST search — supports native payload filters that @mastra/qdrant
-// does not expose. Returns results in { score, payload } shape.
-// ---------------------------------------------------------------------------
-async function qdrantRawSearch(
-  collection: string,
-  vector: number[],
-  topK: number,
-  filter?: object
-): Promise<Array<{ score: number; payload: Record<string, any> }>> {
-  const url = `${process.env.QDRANT_URL}/collections/${collection}/points/search`;
-  const body: Record<string, any> = { vector, limit: topK, with_payload: true };
-  if (filter) body.filter = filter;
-
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "api-key": process.env.QDRANT_API_KEY!,
-    },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    if (res.status === 404) return [];
-    const msg = await res.text().catch(() => "");
-    // Qdrant requires payload indexes for keyword filters. If the index hasn't been
-    // created yet (first run before any pipeline upload), fall back to unfiltered
-    // search and post-filter in JS so the route doesn't crash.
-    if (res.status === 400 && msg.includes("Index required") && filter) {
-      const fallback = await qdrantRawSearch(collection, vector, topK * 3);
-      const mustNot: Array<{ key: string; match: { value: any } }> =
-        (filter as any).must_not ?? [];
-      if (!mustNot.length) return fallback.slice(0, topK);
-      return fallback
-        .filter((r) => !mustNot.some((c) => r.payload[c.key] === c.match?.value))
-        .slice(0, topK);
-    }
-    throw new Error(`Qdrant REST ${collection} → ${res.status}: ${msg}`);
-  }
-  const data = await res.json();
-  return (data.result || []).map((r: any) => ({
-    score: r.score ?? 0,
-    payload: r.payload ?? {},
-  }));
-}
-
-// ---------------------------------------------------------------------------
-// Shared: embed query + search both collections, return normalised results
+// Shared: embed query + search items, transcript chunks and documents,
+// return normalised results
 // ---------------------------------------------------------------------------
 async function searchBothCollections(query: string, topK = 10) {
   const { embedding } = await embed({ model: embeddingModel, value: query });
 
   const [itemResults, chunkResults, docResults] = await Promise.all([
-    // meeting_items: exclude quarantined items (P2-9 filter)
-    qdrantRawSearch(COLLECTION, embedding, 8, {
-      must_not: [{ key: "review_state", match: { value: "quarantined" } }],
-    }),
-    // transcript_chunks: raw text, no filter needed
-    qdrantRawSearch(CHUNKS_COLLECTION, embedding, 5),
-    // documents: uploaded project documents
-    qdrantRawSearch(DOCUMENTS_COLLECTION, embedding, 4),
+    // items: quarantined excluded (P2-9 filter), using each item's live review_state
+    searchItems(embedding, { topK: 8 }),
+    // transcript chunks: raw text, no filter needed
+    searchTranscriptChunks(embedding, { topK: 5 }),
+    // uploaded project documents
+    searchDocumentChunks(embedding, { topK: 4 }),
   ]);
 
   const normalised: Array<{
@@ -96,13 +45,13 @@ async function searchBothCollections(query: string, topK = 10) {
   for (const r of itemResults) {
     normalised.push({
       result_type: "item",
-      text: r.payload.text || "",
-      type: r.payload.type || "",
-      owner: r.payload.owner || "unassigned",
-      meeting_title: r.payload.meeting_title || "",
-      source_quote: r.payload.source_quote || "",
-      supersedes_hint: r.payload.supersedes_hint || "",
-      trust_score: r.payload.trust_score ?? 0,
+      text: r.text,
+      type: r.type,
+      owner: r.owner || "unassigned",
+      meeting_title: r.meeting_title || "",
+      source_quote: "",
+      supersedes_hint: r.supersedes_hint || "",
+      trust_score: r.trust_score ?? 0,
       score: Math.round(r.score * 1000) / 1000,
     });
   }
@@ -110,10 +59,10 @@ async function searchBothCollections(query: string, topK = 10) {
   for (const r of chunkResults) {
     normalised.push({
       result_type: "chunk",
-      text: r.payload.chunk_text || "",
+      text: r.chunk_text || "",
       type: "transcript_chunk",
       owner: "",
-      meeting_title: r.payload.meeting_title || "",
+      meeting_title: r.meeting_title || "",
       source_quote: "",
       supersedes_hint: "",
       trust_score: 1,
@@ -124,10 +73,10 @@ async function searchBothCollections(query: string, topK = 10) {
   for (const r of docResults) {
     normalised.push({
       result_type: "document",
-      text: r.payload.chunk_text || "",
+      text: r.chunk_text || "",
       type: "document",
       owner: "",
-      meeting_title: r.payload.document_name || "",
+      meeting_title: r.document_name || "",
       source_quote: "",
       supersedes_hint: "",
       trust_score: 1,
@@ -149,7 +98,7 @@ async function searchBothCollections(query: string, topK = 10) {
 // ---------------------------------------------------------------------------
 export async function POST(req: NextRequest) {
   try {
-    // Rate limit (60 req/min per client) — search + ask are LLM/Qdrant-heavy.
+    // Rate limit (60 req/min per client) — search + ask are LLM/vector-search-heavy.
     if (!checkRateLimit(`search:${clientKey(req)}`, 60, 60_000)) {
       return NextResponse.json(
         { error: "Rate limit exceeded. Try again shortly." },
@@ -184,9 +133,9 @@ export async function POST(req: NextRequest) {
         .map((r, i) => `[${i + 1}] [${r.meeting_title}] ${r.text}`)
         .join("\n");
 
-      // "/no_think" keeps Qwen3 from emitting a long reasoning block (which can
-      // hit Featherless's gateway timeout); stripReasoning() clears the residue.
-      const prompt = `/no_think Context:\n${contextStr}\n\nQuestion: ${query}`;
+      // stripReasoning() below is a safety net in case GROQ_MODEL is set to a
+      // model that emits <think> blocks.
+      const prompt = `Context:\n${contextStr}\n\nQuestion: ${query}`;
       // Trace the LLM call (latency, tokens, prompt hash, status).
       const { text: answer } = await withLLMTrace(
         { model: GENERATION_MODEL_NAME, endpoint: "/api/search[ask]", prompt },

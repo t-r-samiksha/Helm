@@ -9,12 +9,12 @@ import { createClient } from "@supabase/supabase-js";
 import { google } from "@ai-sdk/google";
 import { embed, embedMany } from "ai";
 import { z } from "zod";
+import { searchItems } from "@/lib/vector-store";
 
 function supa() {
   return createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 }
 const embeddingModel = google.textEmbeddingModel("gemini-embedding-001");
-const COLLECTION = process.env.QDRANT_COLLECTION || "meeting_items";
 
 const SignalSchema = z.object({
   type: z.string(),
@@ -27,23 +27,6 @@ type Signal = z.infer<typeof SignalSchema>;
 
 const inputSchema = z.object({ project_id: z.string() });
 const carrySchema = z.object({ project_id: z.string(), signals: z.array(SignalSchema) });
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function qdrantRawSearch(vector: number[], topK: number, filter?: object): Promise<Array<{ score: number; payload: Record<string, any> }>> {
-  const url = `${process.env.QDRANT_URL}/collections/${COLLECTION}/points/search`;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const body: Record<string, any> = { vector, limit: topK, with_payload: true };
-  if (filter) body.filter = filter;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "api-key": process.env.QDRANT_API_KEY! },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) return [];
-  const data = await res.json();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return (data.result || []).map((r: any) => ({ score: r.score ?? 0, payload: r.payload ?? {} }));
-}
 
 // ── The 5 engines ──────────────────────────────────────────────────────────
 async function decisionVelocity(project_id: string): Promise<Signal | null> {
@@ -169,14 +152,14 @@ async function crossProjectOpportunity(project_id: string): Promise<Signal | nul
   if (!recentDecisions || recentDecisions.length === 0) return null;
   for (const decision of recentDecisions) {
     const { embedding } = await embed({ model: embeddingModel, value: decision.text });
-    const similar = await qdrantRawSearch(embedding, 5);
-    const crossProject = similar.filter((r) => r.payload.project_id !== project_id && r.score > 0.88);
+    const similar = await searchItems(embedding, { topK: 5 });
+    const crossProject = similar.filter((r) => r.project_id !== project_id && r.score > 0.88);
     if (crossProject.length > 0) {
       const other = crossProject[0];
       return {
         type: "cross_project_opportunity",
         title: "Cross-Project Learning Opportunity",
-        description: `"${decision.text.slice(0, 80)}" has a strong parallel in [${other.payload.meeting_title || "another project"}] (similarity: ${other.score.toFixed(2)}). Consider alignment.`,
+        description: `"${decision.text.slice(0, 80)}" has a strong parallel in [${other.meeting_title || "another project"}] (similarity: ${other.score.toFixed(2)}). Consider alignment.`,
         severity: "info",
         action_label: "View similar decisions",
       };

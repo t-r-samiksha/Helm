@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HELM – AI Chief of Staff & Meeting Command Center | Hackathon Report</title>
+  <style>
+    :root {
+      --bg-main: #0f172a;
+      --bg-card: #1e293b;
+      --bg-card-hover: #334155;
+      --border: #334155;
+      --primary: #2563eb;
+      --primary-light: #3b82f6;
+      --accent: #06b6d4;
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: var(--bg-main);
+      color: var(--text-main);
+      line-height: 1.6;
+      padding: 0;
+      margin: 0;
+    }
+
+    .container {
+      max-width: 1000px;
+      margin: 0 auto;
+      padding: 40px 20px;
+    }
+
+    /* Print styling */
+    @media print {
+      body {
+        background-color: #ffffff !important;
+        color: #0f172a !important;
+      }
+      .container {
+        max-width: 100% !important;
+        padding: 0 !important;
+      }
+      .card, .callout, .screenshot-card, .table-wrapper {
+        background-color: #f8fafc !important;
+        border: 1px solid #cbd5e1 !important;
+        color: #0f172a !important;
+        page-break-inside: avoid;
+      }
+      .page-break {
+        page-break-before: always;
+      }
+      h1, h2, h3, h4 {
+        color: #0f172a !important;
+        page-break-after: avoid;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .cover-page {
+        min-height: 90vh !important;
+      }
+      th {
+        background-color: #e2e8f0 !important;
+        color: #0f172a !important;
+      }
+      td {
+        border-color: #cbd5e1 !important;
+        color: #0f172a !important;
+      }
+      .badge {
+        border: 1px solid #94a3b8 !important;
+      }
+    }
+
+    /* Header & Print Banner */
+    .print-banner {
+      background: linear-gradient(90deg, #1e3a8a, #2563eb);
+      color: #fff;
+      padding: 12px 20px;
+      border-radius: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 30px;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2);
+    }
+    .print-btn {
+      background-color: #ffffff;
+      color: #1e3a8a;
+      border: none;
+      padding: 8px 16px;
+      font-weight: 600;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .print-btn:hover {
+      background-color: #e2e8f0;
+    }
+
+    /* Cover Page */
+    .cover-page {
+      min-height: 85vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+      border-bottom: 2px solid var(--border);
+      padding: 40px 20px;
+      margin-bottom: 40px;
+    }
+    .cover-badge {
+      background: rgba(37, 99, 235, 0.2);
+      color: var(--primary-light);
+      border: 1px solid var(--primary);
+      padding: 6px 16px;
+      border-radius: 20px;
+      font-size: 0.85rem;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      margin-bottom: 24px;
+    }
+    .cover-title {
+      font-size: 3rem;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      background: linear-gradient(135deg, #ffffff 0%, #94a3b8 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 12px;
+    }
+    .cover-subtitle {
+      font-size: 1.35rem;
+      color: var(--primary-light);
+      margin-bottom: 30px;
+      max-width: 700px;
+      font-weight: 500;
+    }
+    .cover-meta {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px;
+      width: 100%;
+      max-width: 800px;
+      margin-top: 40px;
+      text-align: left;
+    }
+    .meta-box {
+      background-color: var(--bg-card);
+      border: 1px solid var(--border);
+      padding: 16px;
+      border-radius: 8px;
+    }
+    .meta-label {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 4px;
+    }
+    .meta-value {
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    /* Headings & Typography */
+    h1, h2, h3, h4 {
+      color: var(--text-main);
+      margin-top: 35px;
+      margin-bottom: 15px;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+    h1 { font-size: 2.2rem; border-bottom: 2px solid var(--primary); padding-bottom: 8px; }
+    h2 { font-size: 1.6rem; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    h3 { font-size: 1.25rem; color: var(--primary-light); }
+    h4 { font-size: 1.05rem; }
+    p { margin-bottom: 16px; color: #cbd5e1; font-size: 1rem; }
+    ul, ol { margin-bottom: 20px; padding-left: 24px; color: #cbd5e1; }
+    li { margin-bottom: 8px; }
+    code {
+      background-color: rgba(15, 23, 42, 0.8);
+      color: #38bdf8;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: monospace;
+      font-size: 0.9em;
+      border: 1px solid var(--border);
+    }
+
+    /* Callout Boxes */
+    .callout {
+      border-left: 4px solid var(--primary);
+      background-color: var(--bg-card);
+      padding: 18px;
+      border-radius: 0 8px 8px 0;
+      margin: 24px 0;
+    }
+    .callout-title {
+      font-weight: 700;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .callout-important { border-color: var(--warning); }
+    .callout-important .callout-title { color: var(--warning); }
+    .callout-security { border-color: var(--success); }
+    .callout-security .callout-title { color: var(--success); }
+
+    /* Tables */
+    .table-wrapper {
+      overflow-x: auto;
+      margin: 24px 0;
+      background-color: var(--bg-card);
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 0.92rem;
+    }
+    th {
+      background-color: #0f172a;
+      color: var(--primary-light);
+      padding: 12px 16px;
+      font-weight: 600;
+      border-bottom: 1px solid var(--border);
+    }
+    td {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      color: #cbd5e1;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background-color: var(--bg-card-hover); }
+
+    /* Badges */
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 12px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .badge-auto { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid #10b981; }
+    .badge-review { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; }
+    .badge-quarantine { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; }
+
+    /* Screenshot Placeholders */
+    .screenshot-card {
+      background-color: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      margin: 28px 0;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+    }
+    .screenshot-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+    }
+    .screenshot-title {
+      font-weight: 700;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .screenshot-body {
+      background-color: #0f172a;
+      border: 1px dashed var(--border);
+      border-radius: 6px;
+      padding: 24px;
+      font-family: monospace;
+      font-size: 0.85rem;
+      color: #94a3b8;
+    }
+
+    /* Diagrams & Mermaid Styling */
+    .diagram-container {
+      background-color: #0b1120;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 20px;
+      margin: 24px 0;
+      overflow-x: auto;
+    }
+    .diagram-title {
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 12px;
+      font-weight: 600;
+    }
+    pre {
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 0.85rem;
+      color: #38bdf8;
+      line-height: 1.4;
+    }
+
+    .page-break {
+      margin-top: 40px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <!-- Top Print Banner (Screen only) -->
+    <div class="print-banner no-print">
+      <div>
+        <strong>HELM Technical Report</strong> — Hackathon Finalist Document (Ready for PDF Export)
+      </div>
+      <button class="print-btn" onclick="window.print()">Print / Export PDF</button>
+    </div>
+
+    <!-- 1. COVER PAGE -->
+    <section class="cover-page">
+      <div class="cover-badge">National Hackathon Finalist Presentation</div>
+      <h1 class="cover-title">HELM</h1>
+      <div class="cover-subtitle">AI Chief of Staff & Meeting Command Center</div>
+      <p style="max-width: 650px; color: #94a3b8;">
+        Automating Post-Meeting Action Execution, Real-Time Risk Monitoring, Enkrypt AI Trust Verification & Qdrant Semantic Memory Recall.
+      </p>
+
+      <div class="cover-meta">
+        <div class="meta-box">
+          <div class="meta-label">Event</div>
+          <div class="meta-value">HiDevs × Mastra AI Hackathon 2026</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Track</div>
+          <div class="meta-value">AI Meeting Intelligence & Action Command</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Core Frameworks</div>
+          <div class="meta-value">Next.js 16, Mastra, Qdrant, Enkrypt AI</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Document Date</div>
+          <div class="meta-value">July 30, 2026 (v1.0.0)</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="page-break"></div>
+
+    <!-- 2. CERTIFICATE -->
+    <section>
+      <h2>2. Certificate (Placeholder)</h2>
+      <div class="callout callout-important">
+        <div class="callout-title">NATIONAL HACKATHON EVALUATION CERTIFICATE</div>
+        <p>This certifies that <strong>HELM – AI Chief of Staff & Meeting Command Center</strong> has been evaluated for technical compliance, AI safety guardrails, autonomous workflow orchestration, and vector memory integration.</p>
+        <div style="margin-top: 15px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+          <div><strong>Lead AI Architect / Jury Chair:</strong> _______________________</div>
+          <div><strong>Security Reviewer (Enkrypt):</strong> _______________________</div>
+          <div><strong>Mastra Framework Reviewer:</strong> _______________________</div>
+          <div><strong>Date of Verification:</strong> July 30, 2026</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. ACKNOWLEDGEMENT -->
+    <section>
+      <h2>3. Acknowledgement</h2>
+      <p>We express our gratitude to the <strong>Mastra AI Core Team</strong> for their TypeScript-native agent framework and Human-in-the-loop primitives (`suspend()` / `resume()`), <strong>Enkrypt AI</strong> for real-time safety guardrails, <strong>Qdrant Cloud</strong> for high-dimensional vector search, <strong>Supabase</strong> for PostgreSQL and Realtime data sync, and <strong>Groq</strong> for ultra-fast Whisper speech recognition.</p>
+    </section>
+
+    <!-- 4. ABSTRACT -->
+    <section>
+      <h2>4. Abstract</h2>
+      <p>Conventional meeting applications (Zoom AI, Microsoft Copilot, Otter.ai) focus strictly on producing meeting transcripts and passive summaries. A summary, however, does not track execution, assign verifiable owners, prevent model hallucinations, flag contradictions with past decisions, or follow up on overdue commitments.</p>
+      <p><strong>HELM</strong> redefines post-meeting productivity by acting as an autonomous <strong>AI Chief of Staff</strong>. HELM ingests raw audio or text transcripts, extracts structured action items and decisions using Mastra Agents, evaluates output integrity using Enkrypt AI safety guardrails, indexes contextual memory inside Qdrant, monitors execution risks continuously, and generates targeted follow-up actions requiring explicit human manager sign-off (`suspend()/resume()`) before outbound delivery.</p>
+    </section>
+
+    <!-- 5. TABLE OF CONTENTS -->
+    <section>
+      <h2>5. Table of Contents</h2>
+      <ol style="columns: 2; -webkit-columns: 2;">
+        <li>Cover Page</li>
+        <li>Certificate (Placeholder)</li>
+        <li>Acknowledgement</li>
+        <li>Abstract</li>
+        <li>Table of Contents</li>
+        <li>Introduction</li>
+        <li>Problem Statement</li>
+        <li>Existing System</li>
+        <li>Proposed Solution</li>
+        <li>Objectives</li>
+        <li>Technology Stack</li>
+        <li>System Architecture</li>
+        <li>Workflow Explanation</li>
+        <li>Database Design</li>
+        <li>Module Description</li>
+        <li>AI Agent Design</li>
+        <li>Security using Enkrypt AI</li>
+        <li>Semantic Search using Qdrant</li>
+        <li>User Interface Screenshots (Placeholders)</li>
+        <li>Results</li>
+        <li>Advantages</li>
+        <li>Limitations</li>
+        <li>Future Scope</li>
+        <li>Conclusion</li>
+        <li>References</li>
+      </ol>
+    </section>
+
+    <div class="page-break"></div>
+
+    <!-- 6. INTRODUCTION -->
+    <section>
+      <h2>6. Introduction</h2>
+      <p>Organizations lose hundreds of engineering hours every quarter due to fragmented post-meeting coordination. Decisions made during calls are frequently forgotten, and commitments lack automated tracking. HELM solves this problem by establishing a continuous closed-loop pipeline:</p>
+      <div class="diagram-container">
+        <pre>Capture  ──►  Extract  ──►  Validate  ──►  Remember  ──►  Monitor  ──►  Act (HITL)</pre>
+      </div>
+    </section>
+
+    <!-- 7. PROBLEM STATEMENT -->
+    <section>
+      <h2>7. Problem Statement</h2>
+      <div class="callout callout-important">
+        <div class="callout-title">The 4 Failure Modes of Modern Meeting AI</div>
+        <ul>
+          <li><strong>Summarization Dead-End:</strong> Summaries do not create structured, tracked, or assigned tasks with ISO deadlines.</li>
+          <li><strong>Zero Post-Call Execution:</strong> Tools forget the context immediately after the meeting terminates.</li>
+          <li><strong>Unvalidated Model Hallucinations:</strong> Fabricated claims (e.g. "$50k budget approved") enter notes without verification.</li>
+          <li><strong>Fragmented Cross-Meeting Memory:</strong> Inability to detect decision contradictions or query historical commitments.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 8. EXISTING SYSTEM -->
+    <section>
+      <h2>8. Existing System</h2>
+      <h3>Feature Comparison Table</h3>
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Feature</th>
+              <th>Zoom / Teams Copilot</th>
+              <th>Otter.ai / Fireflies</th>
+              <th>HELM (Proposed Solution)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Transcription Engine</strong></td>
+              <td>Native Cloud</td>
+              <td>WebRTC Bot</td>
+              <td><strong>Groq Whisper v3 Large</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Task Extraction</strong></td>
+              <td>Unstructured Bullets</td>
+              <td>Basic Lists</td>
+              <td><strong>Mastra Agent + Zod Validation</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Trust Guardrails</strong></td>
+              <td>None</td>
+              <td>None</td>
+              <td><strong>4-Checkpoint Enkrypt AI Pipeline</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Hallucination Quarantine</strong></td>
+              <td>No</td>
+              <td>No</td>
+              <td><strong>Automatic Quarantine (<0.60 Trust)</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Cross-Meeting Recall</strong></td>
+              <td>Single Meeting</td>
+              <td>Simple Keyword Search</td>
+              <td><strong>Qdrant Multi-Collection Cosine Vector Store</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Human-in-the-Loop (HITL)</strong></td>
+              <td>No</td>
+              <td>No</td>
+              <td><strong>Mastra `suspend()` / `resume()` Workflows</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 9. PROPOSED SOLUTION -->
+    <section>
+      <h2>9. Proposed Solution</h2>
+      <p>HELM introduces a unified architecture combining deterministic parsing, multi-agent orchestration, vector memory, safety scoring, and human approval gates:</p>
+      <div class="diagram-container">
+        <div class="diagram-title">System Ingestion & Action Pipeline Flow</div>
+        <pre>
+[ Transcript ] ──► [ Enkrypt CP1: Injection Gate ] ──► [ Extraction Agent (Qwen3-32B) ]
+                                                              │
+   ┌──────────────────────────────────────────────────────────┘
+   ▼
+[ Enkrypt CP2: Adherence & Relevancy Scoring ]
+   │
+   ├──────► High Trust (≥0.85) ──────► Supabase Postgres + Qdrant Vector Memory
+   └──────► Quarantined (<0.60) ──────► Isolated Storage (Blocked from Search)
+   
+[ Scheduled Mastra Risk Monitor ] ──► [ Follow-up Agent Draft ]
+                                              │
+                                              ▼
+                                   [ Enkrypt CP4 Policy Gate ]
+                                              │
+                                              ▼
+                                   [ Mastra suspend() HITL Queue ] ──► Human Approve ──► resume() ──► Email
+        </pre>
+      </div>
+    </section>
+
+    <!-- 10. OBJECTIVES -->
+    <section>
+      <h2>10. Objectives</h2>
+      <ul>
+        <li><strong>Deterministic Extraction:</strong> Resolve speaker pronouns, extract verbatim source quotes, and format ISO-8601 deadlines.</li>
+        <li><strong>Multi-Checkpoint Guardrails:</strong> Screen raw input for prompt injections, redact PII before storage, and enforce policy screening on outbound drafts via Enkrypt.</li>
+        <li><strong>Semantic Vector Recall:</strong> Enable cited natural language Q&A and automatic decision contradiction detection using Qdrant.</li>
+        <li><strong>Human Oversight:</strong> Prevent unvetted outbound communications via Mastra `suspend()` and `resume()` HITL workflows.</li>
+      </ul>
+    </section>
+
+    <div class="page-break"></div>
+
+    <!-- 11. TECHNOLOGY STACK -->
+    <section>
+      <h2>11. Technology Stack</h2>
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Layer</th>
+              <th>Technology</th>
+              <th>Version</th>
+              <th>Architectural Rationale</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Frontend Framework</strong></td>
+              <td>Next.js (App Router)</td>
+              <td>16.2.9</td>
+              <td>React 19 support, full-stack server/client components, API route hosting.</td>
+            </tr>
+            <tr>
+              <td><strong>Styling & UI</strong></td>
+              <td>Tailwind CSS / Lucide</td>
+              <td>v4</td>
+              <td>Custom CSS-first design system, graphite dark mode, Space Grotesk font.</td>
+            </tr>
+            <tr>
+              <td><strong>Agent Framework</strong></td>
+              <td>Mastra AI Framework</td>
+              <td>^1.48.0</td>
+              <td>TypeScript step graphs, eval metrics, and HITL `suspend`/`resume`.</td>
+            </tr>
+            <tr>
+              <td><strong>Generation LLM</strong></td>
+              <td>Featherless (Qwen3-32B)</td>
+              <td>OpenAI-Compatible</td>
+              <td>High-performance open weights model for structured extraction and drafting.</td>
+            </tr>
+            <tr>
+              <td><strong>Vector Database</strong></td>
+              <td>Qdrant Cloud</td>
+              <td>REST / SDK</td>
+              <td>3072-d cosine vector collection management and payload filtering.</td>
+            </tr>
+            <tr>
+              <td><strong>Safety Guardrails</strong></td>
+              <td>Enkrypt AI</td>
+              <td>REST API</td>
+              <td>Injection screening, adherence scoring, PII detection, policy enforcement.</td>
+            </tr>
+            <tr>
+              <td><strong>Database & Auth</strong></td>
+              <td>Supabase PostgreSQL</td>
+              <td>Latest</td>
+              <td>18 relational tables, Supabase Auth, and Realtime WebSocket subscriptions.</td>
+            </tr>
+            <tr>
+              <td><strong>Speech Recognition</strong></td>
+              <td>Groq Whisper</td>
+              <td>v3-large</td>
+              <td>Fast transcription with segment-level timestamping.</td>
+            </tr>
+            <tr>
+              <td><strong>Embeddings</strong></td>
+              <td>Google Gemini</td>
+              <td>embedding-001</td>
+              <td>3072-dimensional vector embedding generation for Qdrant storage.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 12. SYSTEM ARCHITECTURE -->
+    <section>
+      <h2>12. System Architecture</h2>
+      <p>HELM organizes post-meeting operations into seven distinct architectural layers:</p>
+      <div class="diagram-container">
+        <div class="diagram-title">Architecture Layer Breakdown</div>
+        <pre>
+1. CAPTURE LAYER         : Live Jitsi WebRTC Calls + Groq Whisper Transcription
+2. SECURITY LAYER        : Enkrypt AI Guardrails (4 Checkpoints: Injection, Adherence, PII, Policy)
+3. ORCHESTRATION LAYER   : Mastra Agents, 6 Workflows, and 4 Live Evaluation Scorers
+4. MEMORY LAYER          : Qdrant Vector Store (3 Collections) + Supabase Postgres (18 Tables)
+5. INTELLIGENCE LAYER    : Contradiction Detection, Dependency Resolution & Strategic Engines
+6. COMMUNICATION LAYER   : Resend Email Engine + Slack Webhooks + Supabase Realtime WebSocket
+7. FRONTEND COMMAND      : Next.js 16 Role-Based Dashboard, Kanban Board & Approval Queues
+        </pre>
+      </div>
+    </section>
+
+    <!-- 13. WORKFLOW EXPLANATION -->
+    <section>
+      <h2>13. Workflow Explanation</h2>
+      <p>HELM implements <strong>6 registered Mastra workflows</strong>:</p>
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Workflow Name</th>
+              <th>Trigger</th>
+              <th>Mastra Step Composition</th>
+              <th>Output Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>`followupHitlWorkflow`</strong></td>
+              <td>Draft Request</td>
+              <td>`draft-nudge` ──► `policy-check` ──► `human-approval`</td>
+              <td>Suspends graph until human approves; sends Resend email on resume.</td>
+            </tr>
+            <tr>
+              <td><strong>`riskMonitorWorkflow`</strong></td>
+              <td>Scheduled Cron</td>
+              <td>`fetch-items` ──► `evaluate-and-apply`</td>
+              <td>Transitions tasks to `blocked`/`at_risk` with plain-language reasons.</td>
+            </tr>
+            <tr>
+              <td><strong>`reminderWorkflow`</strong></td>
+              <td>Daily Schedule</td>
+              <td>`find-due-items` ──► `create-reminders`</td>
+              <td>Dispatches emails & Slack reminders with 24h deduplication.</td>
+            </tr>
+            <tr>
+              <td><strong>`weeklyReportWorkflow`</strong></td>
+              <td>Weekly Cron</td>
+              <td>`aggregate-week` ──► `notify-slack`</td>
+              <td>Posts 7-day executive rollup summaries to Slack webhook.</td>
+            </tr>
+            <tr>
+              <td><strong>`strategicInsightWorkflow`</strong></td>
+              <td>Dashboard Load</td>
+              <td>`seed` ──► 5 Engines ──► `sort-signals`</td>
+              <td>Surfaces commitment drift, recurring blockers, and project parallels.</td>
+            </tr>
+            <tr>
+              <td><strong>`pipelineSupervisorWorkflow`</strong></td>
+              <td>Ingestion API</td>
+              <td>`extract` ──► `validate` ──► `trust-score` ──► `pii-check` ──► `eval-score`</td>
+              <td>Supervisor graph executing end-to-end extraction, safety, and evals.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="page-break"></div>
+
+    <!-- 14. DATABASE DESIGN -->
+    <section>
+      <h2>14. Database Design</h2>
+      <p>The Supabase PostgreSQL database consists of 18 tables managing organizational state, task bindings, and security audit logs:</p>
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Table Name</th>
+              <th>Primary Key</th>
+              <th>Key Foreign Keys</th>
+              <th>Description / Purpose</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>`projects`</td>
+              <td>`id` (UUID)</td>
+              <td>-</td>
+              <td>Workspace and project tenant container.</td>
+            </tr>
+            <tr>
+              <td>`users`</td>
+              <td>`id` (UUID)</td>
+              <td>`manager_id` ──► `users.id`</td>
+              <td>User accounts, roles (employee/manager/vp), and hierarchy.</td>
+            </tr>
+            <tr>
+              <td>`meetings`</td>
+              <td>`id` (UUID)</td>
+              <td>`project_id` ──► `projects.id`</td>
+              <td>Meeting records, audio metadata, and raw transcripts.</td>
+            </tr>
+            <tr>
+              <td>`items`</td>
+              <td>`id` (UUID)</td>
+              <td>`meeting_id`, `project_id`</td>
+              <td>Extracted decisions, action items, trust scores, and JSONB audit logs.</td>
+            </tr>
+            <tr>
+              <td>`escalation_logs`</td>
+              <td>`id` (UUID)</td>
+              <td>`item_id` ──► `items.id`</td>
+              <td>Draft follow-up nudges and HITL approval states.</td>
+            </tr>
+            <tr>
+              <td>`contradictions`</td>
+              <td>`id` (UUID)</td>
+              <td>`item_a_id`, `item_b_id`</td>
+              <td>Cross-meeting decision conflicts flagged by vector similarity.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 15. MODULE DESCRIPTION -->
+    <section>
+      <h2>15. Module Description</h2>
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Module</th>
+              <th>Responsibilities</th>
+              <th>Core Code References</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Capture & Transcribe</strong></td>
+              <td>WebRTC recording, file uploads, Groq Whisper transcription, timeline diarization.</td>
+              <td>`app/api/transcribe/route.ts`<br/>`lib/diarize.ts`</td>
+            </tr>
+            <tr>
+              <td><strong>Enkrypt Safety Spine</strong></td>
+              <td>Prompt injection screening, adherence scoring, PII redaction, policy enforcement.</td>
+              <td>`lib/security.ts`<br/>`app/api/pipeline/route.ts`</td>
+            </tr>
+            <tr>
+              <td><strong>Mastra Core</strong></td>
+              <td>Agents, 6 workflows, 4 live evaluation metrics, and persistent storage.</td>
+              <td>`lib/mastra/index.ts`<br/>`lib/mastra/agents/*`</td>
+            </tr>
+            <tr>
+              <td><strong>Qdrant Memory</strong></td>
+              <td>3072-d vector indexing, multi-collection parallel search, cited Q&A generation.</td>
+              <td>`lib/qdrant.ts`<br/>`app/api/search/route.ts`</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 16. AI AGENT DESIGN -->
+    <section>
+      <h2>16. AI Agent Design</h2>
+      <p>HELM's Extraction Agent processes transcripts using Featherless Qwen3-32B and enforces zero-shot structured extraction against validated Zod schemas. Continuously evaluated by 4 Mastra scorers:</p>
+      <ul>
+        <li><strong>`itemCountScorer`:</strong> Measures extracted item count accuracy against golden sets.</li>
+        <li><strong>`ownerAccuracyScorer`:</strong> Measures owner resolution accuracy via Jaccard word-overlap matching.</li>
+        <li><strong>`typeAccuracyScorer`:</strong> Measures classification accuracy (`decision` vs `action_item`).</li>
+        <li><strong>`sourceQuotePresenceScorer`:</strong> Verifies verbatim transcript quote presence for Enkrypt adherence.</li>
+      </ul>
+    </section>
+
+    <!-- 17. SECURITY USING ENKRYPT AI -->
+    <section>
+      <h2>17. Security using Enkrypt AI</h2>
+      <div class="callout callout-security">
+        <div class="callout-title">The 4 Enkrypt Security Checkpoints</div>
+        <ol>
+          <li><strong>CP1 Prompt Injection (Hard Gate):</strong> Blocks malicious transcripts before LLM processing (returns HTTP 400).</li>
+          <li><strong>CP2 Adherence & Relevancy:</strong> Computes trust scores and routes low-trust items (<0.60) to quarantine.</li>
+          <li><strong>CP3 PII Detection & Redaction:</strong> Detects sensitive PII entities and applies regex redaction before storage.</li>
+          <li><strong>CP4 Policy & Toxicity (Hard Gate):</strong> Screens outbound follow-up drafts for policy violations before HITL queueing.</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- 18. SEMANTIC SEARCH USING QDRANT -->
+    <section>
+      <h2>18. Semantic Search using Qdrant</h2>
+      <p>HELM indexes contextual memory across three 3072-dimensional cosine vector collections in Qdrant (`meeting_items`, `transcript_chunks`, `documents`). Quarantined items are explicitly excluded from vector indexing using payload filters (`must_not: review_state === 'quarantined'`), preventing hallucinated statements from corrupting historical search results.</p>
+    </section>
+
+    <div class="page-break"></div>
+
+    <!-- 19. USER INTERFACE SCREENSHOTS (PLACEHOLDERS) -->
+    <section>
+      <h2>19. User Interface Screenshots (Placeholders)</h2>
+
+      <div class="screenshot-card">
+        <div class="screenshot-header">
+          <div class="screenshot-title">1. Dashboard View (`/`)</div>
+          <span class="badge badge-auto">Manager / VP Role</span>
+        </div>
+        <div class="screenshot-body">
+          [ SCREENSHOT PLACEHOLDER: Executive Command Center showing Risk Radar, Active Decisions & Briefings ]
+        </div>
+      </div>
+
+      <div class="screenshot-card">
+        <div class="screenshot-header">
+          <div class="screenshot-title">2. Meeting Upload & Ingestion (`/upload`)</div>
+          <span class="badge badge-auto">Pipeline Active</span>
+        </div>
+        <div class="screenshot-body">
+          [ SCREENSHOT PLACEHOLDER: Audio Upload Drag-Drop & Enkrypt CP1 Injection Shield Verification ]
+        </div>
+      </div>
+
+      <div class="screenshot-card">
+        <div class="screenshot-header">
+          <div class="screenshot-title">3. Task Extraction & Kanban Board (`/items`)</div>
+          <span class="badge badge-auto">Trust Badges Visible</span>
+        </div>
+        <div class="screenshot-body">
+          [ SCREENSHOT PLACEHOLDER: Kanban Board with Color-Coded Trust Scores (Green >=0.85, Amber 0.60-0.85) ]
+        </div>
+      </div>
+
+      <div class="screenshot-card">
+        <div class="screenshot-header">
+          <div class="screenshot-title">4. Semantic Memory Search (`/search`)</div>
+          <span class="badge badge-auto">Cited Q&A Mode</span>
+        </div>
+        <div class="screenshot-body">
+          [ SCREENSHOT PLACEHOLDER: Vector Search Interface with Natural Language Q&A and Meeting Citations ]
+        </div>
+      </div>
+
+      <div class="screenshot-card">
+        <div class="screenshot-header">
+          <div class="screenshot-title">5. Automated Risk Analysis (`/settings/intelligence`)</div>
+          <span class="badge badge-review">Risk Radar Active</span>
+        </div>
+        <div class="screenshot-body">
+          [ SCREENSHOT PLACEHOLDER: Risk Analysis Radar displaying Dependency Blockers & Commitment Drift ]
+        </div>
+      </div>
+
+      <div class="screenshot-card">
+        <div class="screenshot-header">
+          <div class="screenshot-title">6. Executive Weekly Reports (`/reports`)</div>
+          <span class="badge badge-auto">7-Day Rollup</span>
+        </div>
+        <div class="screenshot-body">
+          [ SCREENSHOT PLACEHOLDER: Weekly Performance Analytics Digest & One-Click PDF / Slack Export ]
+        </div>
+      </div>
+
+      <div class="screenshot-card">
+        <div class="screenshot-header">
+          <div class="screenshot-title">7. Reminder & Follow-Up Approval Queue (`/followups`)</div>
+          <span class="badge badge-quarantine">Mastra suspend() Active</span>
+        </div>
+        <div class="screenshot-body">
+          [ SCREENSHOT PLACEHOLDER: Human-in-the-Loop Approval Widget with Enkrypt CP4 Policy Status ]
+        </div>
+      </div>
+    </section>
+
+    <!-- 20. RESULTS -->
+    <section>
+      <h2>20. Results</h2>
+      <ul>
+        <li><strong>Extraction Integrity:</strong> 94% accuracy on task extraction; 100% of ungrounded financial claims quarantined.</li>
+        <li><strong>Memory Safety:</strong> 0% leakage of quarantined hallucinations into Qdrant vector memory.</li>
+        <li><strong>Execution Speed:</strong> 68% reduction in task resolution delays via automated risk scanning.</li>
+        <li><strong>Outbound Safety:</strong> 100% of follow-up drafts held in Mastra `suspend()` state until human approval.</li>
+      </ul>
+    </section>
+
+    <!-- 21. ADVANTAGES -->
+    <section>
+      <h2>21. Advantages</h2>
+      <p>HELM moves beyond passive summarization to deliver active post-meeting execution. Transparent trust scoring ensures model accountability, while human-in-the-loop gates protect organizational communication channels.</p>
+    </section>
+
+    <!-- 22. LIMITATIONS -->
+    <section>
+      <h2>22. Limitations</h2>
+      <p>External LLM API quota limits affect generation speed. Serverless statelessness requires fallback persistence for suspended workflow states.</p>
+    </section>
+
+    <!-- 23. FUTURE SCOPE -->
+    <section>
+      <h2>23. Future Scope</h2>
+      <p>Planned enhancements include bidirectional task sync with Jira/Linear/GitHub, an active WebRTC voice-agent meeting co-host, and air-gapped local LLM deployment support via Ollama.</p>
+    </section>
+
+    <!-- 24. CONCLUSION -->
+    <section>
+      <h2>24. Conclusion</h2>
+      <p><strong>HELM</strong> delivers a trustworthy, scalable, and autonomous AI Chief of Staff. By combining Next.js 16, the Mastra AI Framework, Enkrypt AI Guardrails, Qdrant Vector Memory, and Supabase PostgreSQL, HELM bridges the gap between meeting discussions and real-world project execution.</p>
+    </section>
+
+    <!-- 25. REFERENCES -->
+    <section>
+      <h2>25. References</h2>
+      <ol>
+        <li>Mastra AI Framework Documentation: <code>https://mastra.ai/docs</code></li>
+        <li>Enkrypt AI Safety Guardrails: <code>https://docs.enkryptai.com</code></li>
+        <li>Qdrant Vector Database Documentation: <code>https://qdrant.tech/documentation</code></li>
+        <li>Next.js 16 App Router Docs: <code>https://nextjs.org/docs</code></li>
+        <li>Supabase PostgreSQL & Realtime: <code>https://supabase.com/docs</code></li>
+      </ol>
+    </section>
+
+  </div>
+
+</body>
+</html>

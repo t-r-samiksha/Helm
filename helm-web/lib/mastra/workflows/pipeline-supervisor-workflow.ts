@@ -6,7 +6,7 @@
  *
  * This is the "supervisor orchestrating specialists" pattern, registered and
  * load-bearing. It runs independently of the production /api/pipeline route
- * (which writes to Qdrant/Supabase); this workflow is the reasoning/validation
+ * (which writes to Supabase + pgvector); this workflow is the reasoning/validation
  * supervisor and is callable via POST /api/pipeline/supervise.
  */
 import { createWorkflow, createStep } from "@mastra/core/workflows";
@@ -17,16 +17,17 @@ import { scoreExtraction } from "../scorers/extraction-scorers";
 
 const ENKRYPT_KEY = process.env.ENKRYPT_API_KEY!;
 const ENKRYPT_BASE = "https://api.enkryptai.com";
+// Enkrypt entity catalogue names (2026.12) — see app/api/pipeline/route.ts.
+// full_name is excluded on purpose: items always name their owner.
 const PII_ENTITIES = [
-  "PERSON",
-  "EMAIL_ADDRESS",
-  "PHONE_NUMBER",
-  "CREDIT_CARD",
-  "US_SSN",
-  "IP_ADDRESS",
-  "IBAN_CODE",
-  "US_PASSPORT",
-  "LOCATION",
+  "email_address",
+  "phone_number",
+  "payment_card_number",
+  "us_ssn",
+  "ipv4_address",
+  "iban",
+  "us_passport",
+  "street_address",
 ];
 
 async function enkryptPost(path: string, body: unknown) {

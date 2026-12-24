@@ -8,7 +8,7 @@ export async function GET() {
       data_encryption: {
         at_rest: "AES-256 via Supabase Postgres encryption",
         in_transit:
-          "TLS 1.3 enforced on all external API calls (Supabase, Qdrant, Enkrypt, Gemini, Groq)",
+          "TLS 1.3 enforced on all external API calls (Supabase, Enkrypt, Gemini, Groq)",
       },
       pii_handling: {
         detection: "Enkrypt AI PII detector + regex fallback",

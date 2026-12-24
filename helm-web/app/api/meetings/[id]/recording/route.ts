@@ -1,6 +1,6 @@
 ﻿import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { addSpeakerLabels, unlabeledTranscript } from "@/lib/diarize";
+import { addSpeakerLabels, unlabeledTranscript, whisperSegments } from "@/lib/diarize";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -68,10 +68,8 @@ export async function POST(
     const result = await groqRes.json();
     let transcript = "";
     if (result.segments?.length) {
-      const segments = result.segments.map((seg: { start?: number; text?: string }) => ({
-        start: seg.start ?? 0,
-        text: String(seg.text ?? "").trim(),
-      }));
+      // Drops silence/noise segments Whisper invents text for.
+      const segments = whisperSegments(result);
       // Whisper gives no speaker identity — same diarization step as
       // /api/transcribe: ask Gemini to listen to the audio and label who's
       // speaking per segment, falling back to unlabeled [MM:SS] lines if

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { addSpeakerLabels, unlabeledTranscript } from "@/lib/diarize";
+import { addSpeakerLabels, unlabeledTranscript, whisperSegments } from "@/lib/diarize";
 
 const GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
 const ALLOWED_TYPES = new Set(["audio/mpeg", "audio/wav", "audio/mp4", "audio/webm", "audio/x-m4a"]);
@@ -61,10 +61,8 @@ export async function POST(req: NextRequest) {
   // Format as [MM:SS] text lines so the pipeline can chunk by timestamp
   let transcript: string;
   if (result.segments && Array.isArray(result.segments) && result.segments.length > 0) {
-    const segments = result.segments.map((seg: { start?: number; text?: string }) => ({
-      start: seg.start ?? 0,
-      text: String(seg.text ?? "").trim(),
-    }));
+    // Drops silence/noise segments Whisper invents text for.
+    const segments = whisperSegments(result);
     // Whisper gives no speaker identity — ask Gemini to listen to the same
     // audio and label who's speaking per segment (falls back to unlabeled
     // [MM:SS] lines if that call fails, so transcription never blocks on it).

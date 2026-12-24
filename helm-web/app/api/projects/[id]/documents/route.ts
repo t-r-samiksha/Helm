@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { google } from "@ai-sdk/google";
 import { embedMany } from "ai";
 import { randomUUID } from "crypto";
+import { upsertDocumentChunks } from "@/lib/vector-store";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -10,21 +11,6 @@ const supabase = createClient(
 );
 
 const embeddingModel = google.textEmbeddingModel("gemini-embedding-001");
-const DOCS_COLLECTION = "documents";
-const QDRANT_URL = process.env.QDRANT_URL!;
-const QDRANT_API_KEY = process.env.QDRANT_API_KEY!;
-
-async function ensureDocumentsCollection() {
-  const res = await fetch(`${QDRANT_URL}/collections/${DOCS_COLLECTION}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", "api-key": QDRANT_API_KEY },
-    body: JSON.stringify({ vectors: { size: 3072, distance: "Cosine" } }),
-  });
-  // 409 Conflict = already exists, that's fine
-  if (!res.ok && res.status !== 409) {
-    console.error("Failed to create documents collection:", res.status);
-  }
-}
 
 function chunkText(text: string, maxChars = 500): string[] {
   const chunks: string[] = [];
@@ -120,31 +106,22 @@ export async function POST(
       const chunks = chunkText(text, 500);
 
       if (chunks.length > 0) {
-        await ensureDocumentsCollection();
-
-        const { embeddings } = await embedMany({ model: embeddingModel, values: chunks });
-
-        const points = chunks.map((chunk, i) => ({
-          id: randomUUID(),
-          vector: embeddings[i],
-          payload: {
-            document_id: documentId,
-            project_id: projectId,
-            chunk_text: chunk,
-            document_name: file.name,
-          },
-        }));
-
-        const qdrantRes = await fetch(`${QDRANT_URL}/collections/${DOCS_COLLECTION}/points`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json", "api-key": QDRANT_API_KEY },
-          body: JSON.stringify({ points }),
-        });
-
-        if (!qdrantRes.ok) {
-          console.error("Qdrant upsert failed:", await qdrantRes.text().catch(() => ""));
-        } else {
+        // Best-effort: the document row + file are already saved; a failed
+        // embedding only means it isn't searchable yet.
+        try {
+          const { embeddings } = await embedMany({ model: embeddingModel, values: chunks });
+          await upsertDocumentChunks(
+            chunks.map((chunk, i) => ({
+              document_id: documentId,
+              project_id: projectId,
+              chunk_index: i,
+              chunk_text: chunk,
+              embedding: embeddings[i],
+            }))
+          );
           chunksStored = chunks.length;
+        } catch (e) {
+          console.error("Document chunk embedding failed:", e);
         }
       }
     }

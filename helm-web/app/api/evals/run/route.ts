@@ -31,7 +31,7 @@ const GOLDEN_SET = {
 export async function POST() {
   try {
     const response = await extractionAgent.generate([{ role: "user", content: GOLDEN_TRANSCRIPT }]);
-    // Reasoning models (e.g. Qwen3 via Featherless) prefix output with a
+    // Some reasoning models (e.g. Qwen3) prefix output with a
     // <think>...</think> block even for plain generation — extract from the
     // first '{' to the last '}' rather than just stripping code fences.
     const rawText = response.text;

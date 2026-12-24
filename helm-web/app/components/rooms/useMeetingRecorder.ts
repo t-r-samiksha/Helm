@@ -31,12 +31,14 @@ export function useMeetingRecorder() {
   const chunksRef = useRef<Blob[]>([]);
   const streamsRef = useRef<MediaStream[]>([]);
   const ctxRef = useRef<AudioContext | null>(null);
+  const destRef = useRef<MediaStreamAudioDestinationNode | null>(null);
 
   const cleanup = useCallback(() => {
     streamsRef.current.forEach((s) => s.getTracks().forEach((t) => t.stop()));
     streamsRef.current = [];
     ctxRef.current?.close().catch(() => {});
     ctxRef.current = null;
+    destRef.current = null;
     recorderRef.current = null;
   }, []);
 
@@ -64,10 +66,44 @@ export function useMeetingRecorder() {
     });
   }, [cleanup]);
 
+  // Mic → full upgrade WITHOUT restarting: the MediaRecorder records the
+  // AudioContext's destination stream, so newly connected sources are mixed
+  // into the same recording. Nothing captured so far is lost, and the clock
+  // (startedAt) — which the Jitsi speaker timeline is measured against —
+  // stays the same.
+  const addTabAudio = useCallback(async () => {
+    const ctx = ctxRef.current;
+    const rec = recorderRef.current;
+    if (!ctx || !rec || rec.state === "inactive") throw new Error("Not recording");
+    const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    const tabAudio = display.getAudioTracks();
+    if (!tabAudio.length) {
+      display.getTracks().forEach((t) => t.stop());
+      throw new Error("No tab audio shared. Pick the meeting tab and tick “Share tab audio”.");
+    }
+    const dest = destRef.current;
+    if (!dest) throw new Error("Recorder graph unavailable");
+    ctx.createMediaStreamSource(new MediaStream(tabAudio)).connect(dest);
+    streamsRef.current.push(display);
+    setMode("full");
+  }, []);
+
   const start = useCallback(
     async (requested: RecordMode = "full") => {
       setError(null);
-      // Restarting (e.g. upgrading mic → full): drop the in-progress recorder.
+      // Already recording mic-only and asked for "full": add the tab audio to
+      // the live recording instead of restarting it (restarting used to
+      // discard everything recorded before the upgrade).
+      if (requested === "full" && recorderRef.current?.state === "recording") {
+        try {
+          await addTabAudio();
+          return;
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "Could not capture tab audio";
+          setError(msg);
+          throw e;
+        }
+      }
       if (recorderRef.current) await stopInternal();
       try {
         const ctx = new AudioContext();
@@ -107,7 +143,10 @@ export function useMeetingRecorder() {
         const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
           ? "audio/webm;codecs=opus"
           : "audio/webm";
-        const rec = new MediaRecorder(dest.stream, { mimeType: mime });
+        // 24 kbps Opus is plenty for speech-to-text and keeps uploads small:
+        // ~10.8 MB/hour, so a meeting of ~25 min stays under Vercel's 4.5 MB
+        // request-body limit (browser defaults are ~128 kbps, about 4 min).
+        const rec = new MediaRecorder(dest.stream, { mimeType: mime, audioBitsPerSecond: 24_000 });
         chunksRef.current = [];
         rec.ondataavailable = (e) => {
           if (e.data.size) chunksRef.current.push(e.data);
@@ -117,6 +156,7 @@ export function useMeetingRecorder() {
         recorderRef.current = rec;
         streamsRef.current = streams;
         ctxRef.current = ctx;
+        destRef.current = dest;
         setMode(requested);
         setRecording(true);
         setStartedAt(Date.now());
@@ -126,7 +166,7 @@ export function useMeetingRecorder() {
         throw e;
       }
     },
-    [stopInternal]
+    [stopInternal, addTabAudio]
   );
 
   return { recording, mode, error, startedAt, start, stop: stopInternal };

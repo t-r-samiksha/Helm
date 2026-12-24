@@ -22,7 +22,7 @@ export async function GET() {
       data_flow:
         "Upload/record → (Groq Whisper if audio) → Enkrypt injection gate → extraction agent (Zod-validated) → " +
         "Enkrypt adherence/relevancy trust scoring → trust-tier routing (auto/review/quarantine) → Enkrypt PII redaction → " +
-        "Supabase (structured) + Qdrant (embeddings, quarantined excluded) → contradiction & dependency resolution via Qdrant.",
+        "Supabase (structured) + pgvector embeddings (quarantined excluded) → contradiction & dependency resolution via vector search.",
       security_layers: [
         "TLS 1.3 on all external calls",
         "Enkrypt 4-checkpoint safety (injection, adherence, PII, policy)",
@@ -42,7 +42,7 @@ export async function GET() {
       persistence: {
         mastra_runs: "LibSQL (file store) — workflow runs + HITL suspend/resume survive restarts",
         structured_data: "Supabase Postgres",
-        vectors: "Qdrant (meeting_items, transcript_chunks, documents — 3072d gemini-embedding-001)",
+        vectors: "Supabase pgvector (item_embeddings, transcript_chunks, document_chunks — 3072d gemini-embedding-001, halfvec + HNSW)",
       },
     },
     { headers: securityHeaders() }

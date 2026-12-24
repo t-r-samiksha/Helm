@@ -49,6 +49,23 @@ export default function JitsiRoomEmbed({
         interfaceConfigOverwrite={{ MOBILE_APP_PROMO: false }}
         onReadyToClose={onClose}
         onApiReady={(api) => {
+          // id → display name for everyone seen, so dominant-speaker events can
+          // be named even when api.getDisplayName() returns nothing — which it
+          // does for the LOCAL participant, leaving a solo or host-heavy
+          // meeting labeled "Unknown speaker" throughout.
+          const idToName = new Map<string, string>();
+          let localId: string | undefined;
+          api.on("videoConferenceJoined", (p: { id?: string; displayName?: string }) => {
+            localId = p?.id;
+            if (p?.id) idToName.set(p.id, p.displayName || displayName || "Helm user");
+          });
+          api.on("participantJoined", (p: { id?: string; displayName?: string }) => {
+            if (p?.id && p.displayName) idToName.set(p.id, p.displayName);
+          });
+          api.on("displayNameChange", (p: { id?: string; displayname?: string }) => {
+            if (p?.id && p.displayname) idToName.set(p.id, p.displayname);
+          });
+
           if (onParticipantsChange) {
             const names = new Set<string>();
             if (displayName) names.add(displayName);
@@ -87,6 +104,10 @@ export default function JitsiRoomEmbed({
               } catch {
                 /* participant may have already left */
               }
+              name =
+                name ||
+                idToName.get(p.id) ||
+                (p.id === localId ? displayName || "Helm user" : undefined);
               onDominantSpeakerChanged(name);
             });
           }
