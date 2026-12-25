@@ -17,7 +17,7 @@
 ![Gemini](https://img.shields.io/badge/Gemini%20Embeddings-4285F4?style=flat-square&logo=google&logoColor=white)
 ![Groq](https://img.shields.io/badge/Groq%20gpt--oss%20%2B%20Whisper-F55036?style=flat-square)
 
-*HiDevs × Mastra AI Agent Hackathon 2026 — Track: AI Meeting Intelligence & Action Command Center*
+*AI Meeting Intelligence & Action Command Center*
 
 </div>
 
